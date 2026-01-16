@@ -1,8 +1,10 @@
 import 'dart:convert';
-import 'dart:math'; // Added for random/ID generation
 import 'package:datatable/Table/Table.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:datatable/Data/TableslistData.dart';
+import 'package:datatable/Services/LanguageProvider.dart';
+import 'package:datatable/Services/TranslationService.dart';
 
 void main() {
   runApp(const AdminApp());
@@ -30,46 +32,6 @@ class AdminApp extends StatelessWidget {
   }
 }
 
-/// ---------------------------------------------------------------------------
-/// MODEL
-/// ---------------------------------------------------------------------------
-class AdminItem {
-  final String id;
-  final String englishName;
-  final String localName;
-  final int iconCode;
-  final String? employeeId; // New field specifically for Employee IDs
-
-  AdminItem({
-    required this.id,
-    required this.englishName,
-    required this.localName,
-    required this.iconCode,
-    this.employeeId,
-  });
-
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'englishName': englishName,
-    'localName': localName,
-    'iconCode': iconCode,
-    'employeeId': employeeId,
-  };
-
-  factory AdminItem.fromJson(Map<String, dynamic> json) => AdminItem(
-    id: json['id'],
-    englishName: json['englishName'],
-    localName: json['localName'],
-    iconCode: json['iconCode'],
-    employeeId: json['employeeId'],
-  );
-
-  IconData get iconData => IconData(iconCode, fontFamily: 'MaterialIcons');
-}
-
-/// ---------------------------------------------------------------------------
-/// MAIN SCREEN
-/// ---------------------------------------------------------------------------
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -178,18 +140,29 @@ class _HomeScreenState extends State<HomeScreen>
               : const Icon(Icons.sync, color: Colors.white),
           onPressed: _isSyncing ? null : _handleSync,
         ),
-        title: const Text(
+        title: const TranslatableText(
           'Admin App',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         actions: [
-          const Center(
-            child: Text(
-              "ENG",
-              style: TextStyle(color: Colors.white, fontSize: 12),
-            ),
+          AnimatedBuilder(
+            animation: LanguageProvider(),
+            builder: (context, _) {
+              return Row(
+                children: [
+                  Text(
+                    LanguageProvider().isMalayalam ? "MAL" : "ENG",
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                  Switch(
+                    value: LanguageProvider().isMalayalam,
+                    onChanged: (val) => LanguageProvider().toggleLanguage(),
+                    activeThumbColor: Colors.white,
+                  ),
+                ],
+              );
+            },
           ),
-          Switch(value: false, onChanged: (v) {}, activeColor: Colors.white),
           const SizedBox(width: 8),
         ],
         bottom: TabBar(
@@ -198,7 +171,10 @@ class _HomeScreenState extends State<HomeScreen>
           labelColor: Colors.white,
           unselectedLabelColor: Colors.white70,
           tabs: const [
-            Tab(icon: Icon(Icons.folder), text: "Tables"),
+            Tab(
+              icon: Icon(Icons.folder),
+              text: "Tables",
+            ), // Standard text, maybe translate manually or widget? Using standard Text here but Tab expects text string or child.
             Tab(icon: Icon(Icons.person), text: "Employees"),
           ],
         ),
@@ -233,60 +209,138 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       );
     }
-    return ListView.builder(
-      padding: const EdgeInsets.all(12),
-      itemCount: items.length,
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return Card(
-          elevation: 0,
-          margin: const EdgeInsets.only(bottom: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(15),
-            side: BorderSide(color: Colors.grey.shade200),
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        bool isWide = constraints.maxWidth > 800;
+
+        // Wrap content in Center -> ConstrainedBox for max width on huge screens
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1000),
+            child: isWide
+                ? GridView.builder(
+                    padding: const EdgeInsets.all(12),
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 400,
+                          mainAxisExtent: 100, // Fixed height for cards
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                        ),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) =>
+                        _buildItemCard(items[index], isTableTab),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) =>
+                        _buildItemCard(items[index], isTableTab),
+                  ),
           ),
-          child: ListTile(
-            onTap: isTableTab
-                ? () {
-                    // Navigate to Detail Page if it's a Table
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => TableDetailPage(table: item),
+        );
+      },
+    );
+  }
+
+  Widget _buildItemCard(AdminItem item, bool isTableTab) {
+    return Card(
+      elevation: 4, // Increased elevation for a "strong" feel
+      shadowColor: Colors.black.withOpacity(0.2), // Darker shadow
+      margin: const EdgeInsets.only(bottom: 16), // More spacing
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: Colors.grey.shade300,
+          width: 1,
+        ), // Distinct border
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        onTap: isTableTab
+            ? () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => TableDetailPage(table: item),
+                  ),
+                );
+              }
+            : null,
+        leading: CircleAvatar(
+          radius: 25,
+          backgroundColor: const Color(0xFFE8EAF6),
+          child: Icon(item.iconData, color: const Color(0xFF3F51B5), size: 28),
+        ),
+        title: Text(
+          item.englishName,
+          style: const TextStyle(
+            fontWeight: FontWeight.w800, // Extra bold
+            fontSize: 16,
+            color: Color(0xFF2C3E50), // Darker text
+          ),
+        ),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 4),
+            Text(
+              item.localName,
+              style: TextStyle(
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w500,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (item.phoneNumber != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6.0),
+                child: Row(
+                  children: [
+                    Icon(Icons.phone, size: 14, color: Colors.grey.shade600),
+                    const SizedBox(width: 4),
+                    Text(
+                      item.phoneNumber!,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Colors.grey.shade800,
+                        fontWeight: FontWeight.w600,
                       ),
-                    );
-                  }
-                : null,
-            leading: CircleAvatar(
-              backgroundColor: const Color(0xFFE8EAF6),
-              child: Icon(item.iconData, color: const Color(0xFF3F51B5)),
-            ),
-            title: Text(
-              item.englishName,
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(item.localName),
-                if (item.employeeId != null) // Show Employee ID if it exists
-                  Text(
+                    ),
+                  ],
+                ),
+              ),
+            if (item.employeeId != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4.0),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
                     "ID: ${item.employeeId}",
                     style: const TextStyle(
                       color: Colors.blue,
                       fontWeight: FontWeight.bold,
-                      fontSize: 12,
+                      fontSize: 11,
                     ),
                   ),
-              ],
-            ),
-            trailing: IconButton(
-              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-              onPressed: () => _confirmDeletion(context, item),
-            ),
-          ),
-        );
-      },
+                ),
+              ),
+          ],
+        ),
+        trailing: IconButton(
+          icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+          onPressed: () => _confirmDeletion(context, item),
+        ),
+      ),
     );
   }
 
@@ -295,7 +349,7 @@ class _HomeScreenState extends State<HomeScreen>
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text("Confirm Delete"),
+        title: const TranslatableText("Confirm Delete"),
         content: TextField(
           controller: passController,
           obscureText: true,
@@ -306,7 +360,7 @@ class _HomeScreenState extends State<HomeScreen>
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
+            child: const TranslatableText("Cancel"),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
@@ -320,7 +374,10 @@ class _HomeScreenState extends State<HomeScreen>
                 ).showSnackBar(const SnackBar(content: Text("Wrong Password")));
               }
             },
-            child: const Text("Delete", style: TextStyle(color: Colors.white)),
+            child: const TranslatableText(
+              "Delete",
+              style: TextStyle(color: Colors.white),
+            ),
           ),
         ],
       ),
@@ -357,8 +414,10 @@ class CreateItemSheet extends StatefulWidget {
 }
 
 class _CreateItemSheetState extends State<CreateItemSheet> {
-  final TextEditingController _eng = TextEditingController();
-  final TextEditingController _loc = TextEditingController();
+  final TextEditingController _eng = TextEditingController(); // Name
+  final TextEditingController _loc =
+      TextEditingController(); // Local Name (Hidden for Employee)
+  final TextEditingController _phone = TextEditingController(); // Phone (New)
   IconData _selectedIcon = Icons.article;
 
   final List<IconData> _icons = [
@@ -372,7 +431,6 @@ class _CreateItemSheetState extends State<CreateItemSheet> {
     Icons.map,
   ];
 
-  // Logic to generate a custom Employee ID
   String _generateEmployeeId() {
     final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
     final shortId = timestamp.substring(timestamp.length - 5);
@@ -395,69 +453,90 @@ class _CreateItemSheetState extends State<CreateItemSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
+          TranslatableText(
             widget.isTable ? "Create Table" : "Create Employee",
             style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 20),
+          // --- NAME INPUT ---
           TextField(
             controller: _eng,
             decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.language),
-              hintText: "English Name",
+              prefixIcon: const Icon(Icons.person_outline),
+              hintText: widget.isTable ? "Table Name (English)" : "Name",
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
           ),
           const SizedBox(height: 15),
-          TextField(
-            controller: _loc,
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.translate),
-              hintText: "മലയാളം പേര്",
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+
+          // --- CONDITIONAL FIELDS ---
+          if (widget.isTable) ...[
+            // TABLE: Show Malayalam Name & Icon Picker
+            TextField(
+              controller: _loc,
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.translate),
+                hintText: "മലയാളം പേര്",
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 20),
-          SizedBox(
-            height: 110,
-            child: GridView.builder(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 4,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
+            const SizedBox(height: 20),
+            SizedBox(
+              height: 110,
+              child: GridView.builder(
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 4,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                ),
+                itemCount: _icons.length,
+                itemBuilder: (ctx, i) {
+                  bool sel = _selectedIcon == _icons[i];
+                  return GestureDetector(
+                    onTap: () => setState(() => _selectedIcon = _icons[i]),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: sel
+                            ? const Color(0xFF3F51B5)
+                            : const Color(0xFFF0F0F0),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        _icons[i],
+                        color: sel ? Colors.white : Colors.grey,
+                      ),
+                    ),
+                  );
+                },
               ),
-              itemCount: _icons.length,
-              itemBuilder: (ctx, i) {
-                bool sel = _selectedIcon == _icons[i];
-                return GestureDetector(
-                  onTap: () => setState(() => _selectedIcon = _icons[i]),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: sel
-                          ? const Color(0xFF3F51B5)
-                          : const Color(0xFFF0F0F0),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      _icons[i],
-                      color: sel ? Colors.white : Colors.grey,
-                    ),
-                  ),
-                );
-              },
             ),
-          ),
+          ] else ...[
+            // EMPLOYEE: Show Phone Number Only
+            TextField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.phone),
+                hintText: "Phone Number",
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+
           const SizedBox(height: 20),
           Row(
             children: [
               Expanded(
                 child: TextButton(
                   onPressed: () => Navigator.pop(context),
-                  child: const Text("Cancel"),
+                  child: const TranslatableText("Cancel"),
                 ),
               ),
               Expanded(
@@ -465,15 +544,28 @@ class _CreateItemSheetState extends State<CreateItemSheet> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF3F51B5),
                   ),
-                  onPressed: () {
+                  onPressed: () async {
                     if (_eng.text.isNotEmpty) {
+                      // Logic for Name Translation/Fallback
+                      String localNameVal = _loc.text;
+                      if (!widget.isTable) {
+                        // For employees, auto-set local name or leave empty (will be translated dynamically in UI)
+                        // Or we can try to transliterate here?
+                        // For now, let's keep it same as English to avoid empty issues,
+                        // TranslationService in UI will handle it if it sees English text.
+                        localNameVal = _eng.text;
+                      }
+
                       widget.onCreated(
                         AdminItem(
                           id: DateTime.now().millisecondsSinceEpoch.toString(),
                           englishName: _eng.text,
-                          localName: _loc.text,
-                          iconCode: _selectedIcon.codePoint,
-                          // Generate Employee ID only if we are in the Employee Tab
+                          localName: localNameVal,
+                          phoneNumber: widget.isTable ? null : _phone.text,
+                          // Use selected icon for Table, default Person for Employee
+                          iconCode: widget.isTable
+                              ? _selectedIcon.codePoint
+                              : Icons.person.codePoint,
                           employeeId: widget.isTable
                               ? null
                               : _generateEmployeeId(),
@@ -482,7 +574,7 @@ class _CreateItemSheetState extends State<CreateItemSheet> {
                       Navigator.pop(context);
                     }
                   },
-                  child: const Text(
+                  child: const TranslatableText(
                     "Create",
                     style: TextStyle(color: Colors.white),
                   ),

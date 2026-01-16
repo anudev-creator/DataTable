@@ -1,9 +1,19 @@
 import 'dart:convert';
+import 'package:datatable/Data/Data.dart';
+import 'package:datatable/Data/TableslistData.dart';
+import 'package:datatable/Profile/profile.dart';
+import 'package:datatable/Services/BillingLogic.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:datatable/Home/Home.dart';
+import 'package:datatable/Services/TranslationService.dart';
+import 'package:datatable/Services/LanguageProvider.dart';
+import 'package:datatable/Data/TableConfig.dart';
+import 'package:datatable/Employee/Employees.dart';
+import 'package:datatable/Import/ImportWizard.dart';
+import 'package:datatable/Services/ExcelService.dart';
+import 'package:datatable/Services/ApiService.dart';
+import 'package:datatable/Services/FileStorageService.dart';
+import 'package:flutter/foundation.dart';
 
-// Global theme color
 const Color primaryBlue = Color(0xFF3F51B5);
 
 class TableDetailPage extends StatefulWidget {
@@ -14,347 +24,939 @@ class TableDetailPage extends StatefulWidget {
   State<TableDetailPage> createState() => _TableDetailPageState();
 }
 
-class _TableDetailPageState extends State<TableDetailPage> {
-  final _storage = const FlutterSecureStorage();
-  List<Map<String, dynamic>> _customers = [];
+class _TableDetailPageState extends State<TableDetailPage>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  // Data State
+  List<CustomerModel> _customers = [];
   bool _isLoading = true;
+
+  // Filter & Sort State
+  String _searchQuery = "";
+  String _searchColumnKey = "name";
+  String _statusFilter = "All";
+  bool? _sortBalanceHighToLow;
+
+  // Column Visibility State
+  Set<String> _visibleColumnKeys = {};
+  bool _columnsLoaded = false;
+
+  // Selection & Bulk Delete State
+  bool _isSelectionMode = false;
+  Set<String> _selectedIds = {};
+
+  // Animation Controller
+  late AnimationController _animController;
+  late Animation<double> _fadeAnim;
 
   @override
   void initState() {
     super.initState();
-    _loadCustomerData();
+    WidgetsBinding.instance.addObserver(this);
+
+    _animController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    );
+    _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
+    _animController.forward();
+
+    _loadVisibleColumns();
+    _loadData();
   }
 
-  /// Loads data under specific table ID and "basic_info" key
-  Future<void> _loadCustomerData() async {
-    String storageKey = "${widget.table.id}_basic_info";
-    try {
-      String? data = await _storage.read(key: storageKey);
-      if (data != null) {
+  @override
+  void dispose() {
+    _animController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadData();
+    }
+  }
+
+  // --- DATA LOADING & SAVING ---
+
+  Future<void> _loadVisibleColumns() async {
+    String? data = await FileStorageService.read(
+      "${widget.table.id}_visible_columns",
+    );
+    if (data != null && data.isNotEmpty) {
+      try {
+        final List<dynamic> decoded = json.decode(data);
         setState(() {
-          _customers = List<Map<String, dynamic>>.from(json.decode(data));
+          _visibleColumnKeys = decoded.map((e) => e.toString()).toSet();
+          _columnsLoaded = true;
+        });
+      } catch (e) {
+        _setDefaultColumns();
+      }
+    } else {
+      _setDefaultColumns();
+    }
+  }
+
+  void _setDefaultColumns() {
+    setState(() {
+      _visibleColumnKeys = TableConfig.columns.map((c) => c.key).toSet();
+      _columnsLoaded = true;
+    });
+  }
+
+  Future<void> _loadData() async {
+    // 1. Local Load - REMOVED TO PREVENT BUGS
+    // We now rely solely on Cloud Fetch.
+
+    // 2. Cloud Fetch
+    try {
+      final cloudList = await ApiService.fetchCustomers();
+      final now = DateTime.now();
+      for (var c in cloudList) {
+        BillingLogic.updateBills(c, now);
+      }
+
+      if (mounted) {
+        setState(() {
+          _customers = cloudList;
+          _isLoading = false;
         });
       }
     } catch (e) {
-      debugPrint("Storage Error: $e");
+      print("Cloud Fetch Error: $e");
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _showSnack("Offline Mode: Could not fetch latest data. ($e)");
+      }
     }
-    setState(() => _isLoading = false);
   }
 
-  /// Saves data to flutter_secure_storage
-  Future<void> _saveCustomerData() async {
-    String storageKey = "${widget.table.id}_basic_info";
-    await _storage.write(key: storageKey, value: json.encode(_customers));
+  void _recalculateAllStatuses() {
+    final now = DateTime.now();
+    for (var customer in _customers) {
+      BillingLogic.updateBills(customer, now);
+    }
   }
 
-  /// Adds a new row/customer to the specific table with default "Completed" status
-  void _addCustomer(String name, String phone, String address) {
+  // --- ACTIONS ---
+
+  void _addCustomer({
+    required String name,
+    required String phone,
+    required String address,
+    required String postNo,
+    required String workPhone,
+    required String macAddress,
+    required String signal,
+  }) {
     setState(() {
-      _customers.add({
-        "id": (101 + _customers.length).toString(),
-        "name": name,
-        "balance": "0",
-        "phone": phone,
-        "address": address,
-        "status": "Completed", // Default status
+      final newCustomer = CustomerModel(
+        id: _generateNextId(),
+        name: name,
+        balance: "0",
+        phone: phone,
+        address: address,
+        status: "Completed",
+        extraDetails: {
+          "Connection Date": "2025-12-26",
+          "Post No": postNo,
+          "Work Phone": workPhone,
+          "Mac Address": macAddress,
+          "Signal": signal,
+        },
+      );
+      _customers.add(newCustomer);
+      ApiService.saveCustomer(newCustomer, isNew: true).catchError((e) {
+        _showSnack("Warning: Saved locally, but cloud sync failed.");
       });
     });
-    _saveCustomerData();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: primaryBlue,
-      appBar: AppBar(
-        backgroundColor: primaryBlue,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: Text(
-          widget.table.englishName,
-          style: const TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
-      body: Column(
-        children: [
-          // Header: Search only
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Container(
-              height: 50,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const TextField(
-                decoration: InputDecoration(
-                  hintText: "Search Name...",
-                  prefixIcon: Icon(Icons.search, color: primaryBlue),
-                  border: InputBorder.none,
-                ),
+  String _generateNextId() {
+    if (_customers.isEmpty) return "1001";
+    int maxId = 1000;
+    for (var c in _customers) {
+      int? idVal = int.tryParse(c.id);
+      if (idVal != null && idVal > maxId) maxId = idVal;
+    }
+    return (maxId + 1).toString();
+  }
+
+  void _handleDelete(String id) {
+    setState(() => _customers.removeWhere((c) => c.id == id));
+    ApiService.deleteCustomer(id).catchError((e) {
+      _showSnack("Details: Delete failed on server ($e)");
+    });
+  }
+
+  // --- BULK DELETE LOGIC ---
+
+  void _toggleSelectionMode() {
+    setState(() {
+      _isSelectionMode = !_isSelectionMode;
+      _selectedIds.clear();
+    });
+  }
+
+  Future<void> _initiateBulkDelete() async {
+    if (_selectedIds.isEmpty) return;
+    bool authorized = await _showAdminPasswordDialog();
+    if (authorized && mounted) {
+      _showBulkDeleteConfirmation();
+    }
+  }
+
+  Future<bool> _showAdminPasswordDialog() async {
+    final passCtrl = TextEditingController();
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const TranslatableText("Admin Verification"),
+            content: TextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: "Password",
+                border: OutlineInputBorder(),
               ),
             ),
-          ),
-
-          // Main Content Area
-          Expanded(
-            child: Container(
-              width: double.infinity,
-              decoration: const BoxDecoration(
-                color: Color(0xFFF5F7FB),
-                borderRadius: BorderRadius.only(
-                  topLeft: Radius.circular(30),
-                  topRight: Radius.circular(30),
-                ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const TranslatableText("Cancel"),
               ),
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : SingleChildScrollView(
-                      scrollDirection: Axis.vertical,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 24, 16, 80),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(15),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.05),
-                                blurRadius: 10,
-                              ),
-                            ],
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(15),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8.0,
-                                ),
-                                child: DataTable(
-                                  showCheckboxColumn: false,
-                                  headingRowColor: MaterialStateProperty.all(
-                                    const Color(0xFFE8EAF6),
-                                  ),
-                                  columns: const [
-                                    DataColumn(
-                                      label: Text(
-                                        'ID',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    DataColumn(
-                                      label: Text(
-                                        'Name',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    DataColumn(
-                                      label: Text(
-                                        'Balance',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    DataColumn(
-                                      label: Text(
-                                        'Phone',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    DataColumn(
-                                      label: Text(
-                                        'Address',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    DataColumn(
-                                      label: Text(
-                                        'Status',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    DataColumn(label: Text('')),
-                                  ],
-                                  rows: _customers.map((cust) {
-                                    return DataRow(
-                                      onSelectChanged: (val) {
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (context) =>
-                                                CustomerDetailPage(data: cust),
-                                          ),
-                                        );
-                                      },
-                                      color: MaterialStateProperty.all(
-                                        _getStatusBg(cust['status']),
-                                      ),
-                                      cells: [
-                                        DataCell(Text(cust['id'])),
-                                        DataCell(Text(cust['name'])),
-                                        DataCell(Text(cust['balance'])),
-                                        DataCell(Text(cust['phone'])),
-                                        DataCell(Text(cust['address'])),
-                                        DataCell(
-                                          Text(
-                                            cust['status'],
-                                            style: TextStyle(
-                                              color: _getStatusTextColor(
-                                                cust['status'],
-                                              ),
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                        ),
-                                        const DataCell(
-                                          Icon(
-                                            Icons.chevron_right,
-                                            size: 18,
-                                            color: primaryBlue,
-                                          ),
-                                        ),
-                                      ],
-                                    );
-                                  }).toList(),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-            ),
+              ElevatedButton(
+                onPressed: () {
+                  if (passCtrl.text == widget.table.password) {
+                    Navigator.pop(ctx, true);
+                  } else {
+                    _showSnack("Incorrect Password");
+                  }
+                },
+                child: const TranslatableText("Verify"),
+              ),
+            ],
           ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: primaryBlue,
-        onPressed: () => _showAddCustomerModal(context),
-        icon: const Icon(Icons.add, color: Colors.white),
-        label: const Text("Add User", style: TextStyle(color: Colors.white)),
-      ),
-    );
+        ) ??
+        false;
   }
 
-  Color _getStatusBg(String status) {
-    if (status == "Completed") return Colors.green.withOpacity(0.05);
-    if (status == "Pendding") return Colors.orange.withOpacity(0.05);
-    return Colors.grey.withOpacity(0.05);
-  }
-
-  Color _getStatusTextColor(String status) {
-    if (status == "Completed") return Colors.green;
-    if (status == "Pendding") return Colors.orange;
-    return Colors.black;
-  }
-
-  void _showAddCustomerModal(BuildContext context) {
-    final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    final addrCtrl = TextEditingController();
-
+  void _showBulkDeleteConfirmation() {
+    final selectedCustomers = _customers
+        .where((c) => _selectedIds.contains(c.id))
+        .toList();
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text("Add New Customer"),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(labelText: "Name"),
-            ),
-            TextField(
-              controller: phoneCtrl,
-              decoration: const InputDecoration(labelText: "Phone"),
-            ),
-            TextField(
-              controller: addrCtrl,
-              decoration: const InputDecoration(labelText: "Address"),
-            ),
-          ],
+      builder: (ctx) => AlertDialog(
+        title: TranslatableText(
+          "Delete ${selectedCustomers.length} Customers?",
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const TranslatableText(
+                "This action cannot be undone.",
+                style: TextStyle(
+                  color: Colors.red,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: selectedCustomers
+                        .map((c) => Text("• ${c.name}"))
+                        .toList(),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
+            onPressed: () => Navigator.pop(ctx),
+            child: const TranslatableText("Cancel"),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: primaryBlue),
-            onPressed: () {
-              if (nameCtrl.text.isNotEmpty) {
-                _addCustomer(nameCtrl.text, phoneCtrl.text, addrCtrl.text);
-                Navigator.pop(context);
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              setState(() => _isLoading = true);
+              _showSnack("Processing deletion...");
+
+              int deletedCount = 0;
+              int failCount = 0;
+              final idsToDelete = List<String>.from(_selectedIds);
+
+              for (var id in idsToDelete) {
+                try {
+                  await ApiService.deleteCustomer(id);
+                  setState(() => _customers.removeWhere((c) => c.id == id));
+                  deletedCount++;
+                } catch (e) {
+                  failCount++;
+                }
               }
+
+              setState(() {
+                _isSelectionMode = false;
+                _selectedIds.clear();
+                _isLoading = false;
+              });
+
+              String msg = "Deleted $deletedCount customers.";
+              if (failCount > 0) msg += " ($failCount failed)";
+              _showSnack(msg);
             },
-            child: const Text("Add", style: TextStyle(color: Colors.white)),
+            child: const TranslatableText("Delete"),
           ),
         ],
       ),
     );
   }
-}
 
-class CustomerDetailPage extends StatelessWidget {
-  final Map<String, dynamic> data;
-  const CustomerDetailPage({super.key, required this.data});
+  // --- UI HELPERS ---
+
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _showAddModal() {
+    // Controllers
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final addressCtrl = TextEditingController();
+    final postCtrl = TextEditingController();
+    final workPhoneCtrl = TextEditingController();
+    final macCtrl = TextEditingController();
+    final signalCtrl = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const TranslatableText("Add New Customer"),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: "Name"),
+              ),
+              TextField(
+                controller: phoneCtrl,
+                decoration: const InputDecoration(labelText: "Phone"),
+                keyboardType: TextInputType.phone,
+              ),
+              TextField(
+                controller: addressCtrl,
+                decoration: const InputDecoration(labelText: "Address"),
+              ),
+              TextField(
+                controller: postCtrl,
+                decoration: const InputDecoration(labelText: "Post No"),
+              ),
+              TextField(
+                controller: workPhoneCtrl,
+                decoration: const InputDecoration(labelText: "Work Phone"),
+              ),
+              TextField(
+                controller: macCtrl,
+                decoration: const InputDecoration(labelText: "Mac Address"),
+              ),
+              TextField(
+                controller: signalCtrl,
+                decoration: const InputDecoration(labelText: "Signal Strength"),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const TranslatableText("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (nameCtrl.text.isEmpty || phoneCtrl.text.isEmpty) return;
+              _addCustomer(
+                name: nameCtrl.text,
+                phone: phoneCtrl.text,
+                address: addressCtrl.text,
+                postNo: postCtrl.text,
+                workPhone: workPhoneCtrl.text,
+                macAddress: macCtrl.text,
+                signal: signalCtrl.text,
+              );
+              Navigator.pop(ctx);
+            },
+            child: const TranslatableText("Add"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleImport() async {
+    final newCustomers = await Navigator.push<List<CustomerModel>>(
+      context,
+      MaterialPageRoute(builder: (_) => const ImportWizard()),
+    );
+    if (newCustomers != null && newCustomers.isNotEmpty) {
+      setState(() => _isLoading = true);
+      _showSnack("Syncing imported customers...");
+
+      for (var customer in newCustomers) {
+        try {
+          await ApiService.saveCustomer(customer, isNew: true);
+        } catch (e) {
+          /* ignore */
+        }
+      }
+
+      setState(() {
+        _customers.addAll(newCustomers);
+        _recalculateAllStatuses();
+        _isLoading = false;
+      });
+      _showSnack("Imported ${newCustomers.length} customers.");
+    }
+  }
+
+  Future<void> _handleExport() async {
+    setState(() => _isLoading = true);
+    try {
+      String? path = await ExcelService.exportCustomers(_customers);
+      if (path != null) _showSnack("Exported to $path");
+    } catch (e) {
+      _showSnack("Export Error: $e");
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  List<CustomerModel> get _filteredCustomers {
+    List<CustomerModel> result = List.from(_customers);
+
+    // Status
+    if (_statusFilter != "All") {
+      result = result.where((c) => c.status == _statusFilter).toList();
+    }
+
+    // Search
+    if (_searchQuery.isNotEmpty) {
+      final query = _searchQuery.toLowerCase();
+      result = result.where((c) {
+        String value = "";
+        switch (_searchColumnKey) {
+          case 'id':
+            value = c.id;
+            break;
+          case 'name':
+            value = c.name;
+            break;
+          case 'phone':
+            value = c.phone;
+            break;
+          case 'balance':
+            value = c.balance;
+            break;
+          case 'status':
+            value = c.status;
+            break;
+          default:
+            value = c.extraDetails[_searchColumnKey]?.toString() ?? "";
+        }
+        return value.toLowerCase().contains(query);
+      }).toList();
+    }
+
+    // Sort
+    if (_sortBalanceHighToLow != null) {
+      result.sort((a, b) {
+        double balA = double.tryParse(a.balance) ?? 0.0;
+        double balB = double.tryParse(b.balance) ?? 0.0;
+        return _sortBalanceHighToLow!
+            ? balB.compareTo(balA)
+            : balA.compareTo(balB);
+      });
+    }
+    return result;
+  }
+
+  // --- BUILD METHOD ---
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: primaryBlue,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: Text(data['name'], style: const TextStyle(color: Colors.white)),
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              "ID: ${data['id']}",
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              "Phone: ${data['phone']}",
-              style: const TextStyle(fontSize: 18),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              "Address: ${data['address']}",
-              style: const TextStyle(fontSize: 18),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              "Status: ${data['status']}",
-              style: TextStyle(
-                fontSize: 18,
-                color: data['status'] == "Completed"
-                    ? Colors.green
-                    : Colors.orange,
-                fontWeight: FontWeight.bold,
+      backgroundColor: const Color(0xFFF0F2F5),
+      body: Stack(
+        children: [
+          // Background Gradient Header
+          Container(
+            height: 250,
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [Color(0xFF3F51B5), Color(0xFF5C6BC0)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.only(
+                bottomLeft: Radius.circular(40),
+                bottomRight: Radius.circular(40),
               ),
             ),
+          ),
+
+          SafeArea(
+            child: Column(
+              children: [
+                // Custom AppBar
+                _buildCustomAppBar(),
+
+                // Content
+                Expanded(
+                  child: FadeTransition(
+                    opacity: _fadeAnim,
+                    child: Column(
+                      children: [
+                        _buildSearchHeader(),
+                        const SizedBox(height: 10),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Card(
+                              elevation: 5,
+                              shadowColor: Colors.black12,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: _isLoading
+                                  ? const Center(
+                                      child: CircularProgressIndicator(),
+                                    )
+                                  : ClipRRect(
+                                      borderRadius: BorderRadius.circular(20),
+                                      child: _buildTable(),
+                                    ),
+                            ),
+                          ),
+                        ),
+                        // Bottom spacer for FAB
+                        const SizedBox(height: 80),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: widget.table.role == 'admin'
+          ? ScaleTransition(
+              scale: _fadeAnim,
+              child: FloatingActionButton.extended(
+                backgroundColor: const Color(0xFF3F51B5),
+                elevation: 4,
+                onPressed: _showAddModal,
+                label: const TranslatableText(
+                  "Add Customer",
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                icon: const Icon(Icons.add, color: Colors.white),
+              ),
+            )
+          : null,
+    );
+  }
+
+  Widget _buildCustomAppBar() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.table.englishName,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  shadows: [Shadow(color: Colors.black26, blurRadius: 4)],
+                ),
+              ),
+              Text(
+                "System Date: ${DateTime.now().toString().split(' ')[0]}",
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              // Language Switch
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.2),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: AnimatedBuilder(
+                  animation: LanguageProvider(),
+                  builder: (context, _) => Row(
+                    children: [
+                      Text(
+                        LanguageProvider().isMalayalam ? "MAL" : "ENG",
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Switch(
+                        value: LanguageProvider().isMalayalam,
+                        onChanged: (_) => LanguageProvider().toggleLanguage(),
+                        activeColor: Colors.white,
+                        activeTrackColor: Colors.white30,
+                        inactiveThumbColor: Colors.white,
+                        inactiveTrackColor: Colors.white10,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              // Actions
+              if (widget.table.role == 'admin') ...[
+                if (_isSelectionMode)
+                  _appBarIcon(Icons.delete, _initiateBulkDelete),
+                _appBarIcon(
+                  _isSelectionMode ? Icons.close : Icons.check_box_outlined,
+                  _toggleSelectionMode,
+                ),
+              ],
+              _appBarIcon(Icons.refresh, () async {
+                setState(() => _isLoading = true);
+                await _loadData();
+                _showSnack("Data Refreshed");
+              }),
+              if (widget.table.role == 'admin') ...[
+                _appBarIcon(Icons.upload_file, _handleImport),
+                _appBarIcon(Icons.download, _handleExport),
+                _appBarIcon(
+                  Icons.people,
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const EmployeesPage()),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _appBarIcon(IconData icon, VoidCallback onTap) {
+    return Container(
+      margin: const EdgeInsets.only(left: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.2),
+        shape: BoxShape.circle,
+      ),
+      child: IconButton(
+        icon: Icon(icon, color: Colors.white, size: 20),
+        onPressed: onTap,
+        tooltip: "Action",
+      ),
+    );
+  }
+
+  Widget _buildSearchHeader() {
+    final searchColumns = TableConfig.columns
+        .where((c) => c.key != 'status')
+        .toList();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: Container(
+            height: 60,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(30),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.1),
+                  blurRadius: 15,
+                  offset: const Offset(0, 5),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              children: [
+                // Dropdown
+                Container(
+                  padding: const EdgeInsets.only(left: 16, right: 8),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: _searchColumnKey,
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down,
+                        color: Color(0xFF3F51B5),
+                      ),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF3F51B5),
+                      ),
+                      items: searchColumns
+                          .map(
+                            (col) => DropdownMenuItem(
+                              value: col.key,
+                              child: TranslatableText(col.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (val) =>
+                          setState(() => _searchColumnKey = val!),
+                    ),
+                  ),
+                ),
+                Container(width: 1, height: 30, color: Colors.grey.shade300),
+
+                // Text Field
+                Expanded(
+                  child: TextField(
+                    decoration: const InputDecoration(
+                      hintText: "Search...",
+                      border: InputBorder.none,
+                      prefixIcon: Icon(Icons.search, color: Colors.grey),
+                      contentPadding: EdgeInsets.symmetric(vertical: 15),
+                    ),
+                    onChanged: (val) => setState(() => _searchQuery = val),
+                  ),
+                ),
+
+                // Sort/Filter Buttons
+                Row(
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        _sortBalanceHighToLow == null
+                            ? Icons.sort
+                            : (_sortBalanceHighToLow!
+                                  ? Icons.arrow_downward
+                                  : Icons.arrow_upward),
+                        color: _sortBalanceHighToLow == null
+                            ? Colors.grey
+                            : const Color(0xFF3F51B5),
+                      ),
+                      onPressed: () => setState(() {
+                        if (_sortBalanceHighToLow == null)
+                          _sortBalanceHighToLow = true;
+                        else if (_sortBalanceHighToLow == true)
+                          _sortBalanceHighToLow = false;
+                        else
+                          _sortBalanceHighToLow = null;
+                      }),
+                      tooltip: "Sort by Balance",
+                    ),
+                    _statusChip("All", Colors.blue),
+                    const SizedBox(width: 4),
+                    _statusChip("Pending", Colors.red),
+                    const SizedBox(width: 4),
+                    _statusChip("Completed", Colors.green),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusChip(String status, Color color) {
+    bool isSelected = _statusFilter == status;
+    return GestureDetector(
+      onTap: () => setState(() => _statusFilter = status),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? color.withOpacity(0.1) : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: isSelected ? color : Colors.grey.shade300),
+        ),
+        child: Text(
+          status,
+          style: TextStyle(
+            color: isSelected ? color : Colors.grey,
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTable() {
+    if (!_columnsLoaded)
+      return const Center(child: CircularProgressIndicator());
+
+    final visibleColumns = TableConfig.columns
+        .where((col) => _visibleColumnKeys.contains(col.key))
+        .toList();
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: SingleChildScrollView(
+        child: DataTable(
+          showCheckboxColumn: _isSelectionMode,
+          headingRowColor: MaterialStateProperty.all(const Color(0xFFE0E0E0)),
+          headingTextStyle: const TextStyle(
+            fontWeight: FontWeight.bold,
+            color: Colors.black87,
+            fontSize: 14,
+          ),
+          dataRowMinHeight: 50,
+          dataRowMaxHeight: 60,
+          columns: [
+            const DataColumn(label: Text('No.')),
+            ...visibleColumns.map(
+              (col) => DataColumn(label: TranslatableText(col.label)),
+            ),
+            const DataColumn(label: Text('')), // Arrow
           ],
+          rows: _filteredCustomers.asMap().entries.map((entry) {
+            final int index = entry.key;
+            final cust = entry.value;
+            final isSelected = _selectedIds.contains(cust.id);
+            return DataRow(
+              color: MaterialStateProperty.resolveWith<Color?>((
+                Set<MaterialState> states,
+              ) {
+                if (cust.status == "Pending") {
+                  return Colors.red.withOpacity(0.1);
+                } else if (cust.status == "Completed") {
+                  return Colors.green.withOpacity(0.1);
+                }
+                return null;
+              }),
+              selected: isSelected,
+              onSelectChanged: (bool? selected) async {
+                if (_isSelectionMode) {
+                  setState(() {
+                    if (selected == true)
+                      _selectedIds.add(cust.id);
+                    else
+                      _selectedIds.remove(cust.id);
+                  });
+                } else {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => CustomerDetailPage(
+                        customer: cust,
+                        onDelete: _handleDelete,
+                        onUpdate: () async {},
+                        currentUser: widget.table,
+                      ),
+                    ),
+                  );
+                  setState(() => _recalculateAllStatuses());
+                }
+              },
+              cells: [
+                DataCell(
+                  Text(
+                    (index + 1).toString().padLeft(2, '0'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
+                  ),
+                ),
+                ...visibleColumns.map((col) {
+                  String value;
+                  if (col.isExtraDetail) {
+                    value = cust.extraDetails[col.key]?.toString() ?? "-";
+                  } else {
+                    switch (col.key) {
+                      case 'id':
+                        value = cust.id;
+                        break;
+                      case 'name':
+                        value = cust.name;
+                        break;
+                      case 'phone':
+                        value = cust.phone;
+                        break;
+                      case 'balance':
+                        value = "₹${cust.balance}";
+                        break;
+                      case 'status':
+                        value = cust.status;
+                        break;
+                      default:
+                        value = "-";
+                    }
+                  }
+
+                  if (col.key == 'balance') {
+                    return DataCell(
+                      TranslatableText(
+                        value,
+                        style: TextStyle(
+                          color: cust.balance != "0"
+                              ? Colors.red
+                              : Colors.black,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    );
+                  } else if (col.key == 'status') {
+                    return DataCell(
+                      TranslatableText(
+                        value,
+                        style: TextStyle(
+                          color: cust.status == "Pending"
+                              ? Colors.red
+                              : Colors.green,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    );
+                  }
+                  return DataCell(TranslatableText(value));
+                }),
+                const DataCell(Icon(Icons.chevron_right, color: Colors.grey)),
+              ],
+            );
+          }).toList(),
         ),
       ),
     );

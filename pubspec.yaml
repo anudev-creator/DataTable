@@ -36,6 +36,14 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_secure_storage: ^10.0.0
   json_annotation: ^4.9.0
+  translator: ^1.0.4+1
+  pdf: ^3.11.3
+  printing: ^5.14.2
+  excel: ^4.0.6
+  file_picker: ^10.3.8
+  path_provider: ^2.1.5
+  permission_handler: ^12.0.1
+  http: ^1.2.1
 
 dev_dependencies:
   flutter_test:
