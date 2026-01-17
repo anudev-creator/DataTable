@@ -420,16 +420,7 @@ class _CreateItemSheetState extends State<CreateItemSheet> {
   final TextEditingController _phone = TextEditingController(); // Phone (New)
   IconData _selectedIcon = Icons.article;
 
-  final List<IconData> _icons = [
-    Icons.article,
-    Icons.school,
-    Icons.work,
-    Icons.home,
-    Icons.person,
-    Icons.settings,
-    Icons.star,
-    Icons.map,
-  ];
+  final List<IconData> _icons = AdminItem.validIcons;
 
   String _generateEmployeeId() {
     final timestamp = DateTime.now().millisecondsSinceEpoch.toString();

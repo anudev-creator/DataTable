@@ -46,5 +46,22 @@ class AdminItem {
     role: json['role']?.toString() ?? 'employee',
   );
 
-  IconData get iconData => IconData(iconCode, fontFamily: 'MaterialIcons');
+  static const List<IconData> validIcons = [
+    Icons.article,
+    Icons.school,
+    Icons.work,
+    Icons.home,
+    Icons.person,
+    Icons.settings,
+    Icons.star,
+    Icons.map,
+  ];
+
+  IconData get iconData {
+    try {
+      return validIcons.firstWhere((icon) => icon.codePoint == iconCode);
+    } catch (_) {
+      return Icons.person;
+    }
+  }
 }

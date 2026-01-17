@@ -584,95 +584,174 @@ class _TableDetailPageState extends State<TableDetailPage>
   }
 
   Widget _buildCustomAppBar() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bool isMobile = constraints.maxWidth < 600;
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                widget.table.englishName,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  shadows: [Shadow(color: Colors.black26, blurRadius: 4)],
+              // Title Section
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.table.englishName,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: isMobile ? 20 : 24, // Smaller font on mobile
+                        fontWeight: FontWeight.bold,
+                        shadows: const [
+                          Shadow(color: Colors.black26, blurRadius: 4),
+                        ],
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      "System Date: ${DateTime.now().toString().split(' ')[0]}",
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              Text(
-                "System Date: ${DateTime.now().toString().split(' ')[0]}",
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              // Language Switch
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: AnimatedBuilder(
-                  animation: LanguageProvider(),
-                  builder: (context, _) => Row(
-                    children: [
-                      Text(
-                        LanguageProvider().isMalayalam ? "MAL" : "ENG",
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
+
+              // Actions Section
+              Row(
+                children: [
+                  // Language Switch (Simplified on Mobile)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: AnimatedBuilder(
+                      animation: LanguageProvider(),
+                      builder: (context, _) => Row(
+                        children: [
+                          if (!isMobile) ...[
+                            Text(
+                              LanguageProvider().isMalayalam ? "MAL" : "ENG",
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          SizedBox(
+                            height: 24,
+                            width: 40,
+                            child: Switch(
+                              value: LanguageProvider().isMalayalam,
+                              onChanged: (_) =>
+                                  LanguageProvider().toggleLanguage(),
+                              activeColor: Colors.white,
+                              activeTrackColor: Colors.white30,
+                              inactiveThumbColor: Colors.white,
+                              inactiveTrackColor: Colors.white10,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+
+                  // Actions
+                  if (widget.table.role == 'admin') ...[
+                    // On Mobile: Only show checkboxes if selection mode is active, or if adequate space?
+                    // We'll keep delete/check visible as they are context-specific interactions
+                    if (_isSelectionMode)
+                      _appBarIcon(Icons.delete, _initiateBulkDelete),
+                    _appBarIcon(
+                      _isSelectionMode ? Icons.close : Icons.check_box_outlined,
+                      _toggleSelectionMode,
+                    ),
+                  ],
+
+                  _appBarIcon(Icons.refresh, () async {
+                    setState(() => _isLoading = true);
+                    await _loadData();
+                    _showSnack("Data Refreshed");
+                  }),
+
+                  // Group Secondary Actions on Mobile
+                  if (widget.table.role == 'admin') ...[
+                    if (isMobile)
+                      PopupMenuButton<String>(
+                        icon: const Icon(Icons.more_vert, color: Colors.white),
+                        onSelected: (val) {
+                          if (val == 'import') _handleImport();
+                          if (val == 'export') _handleExport();
+                          if (val == 'employees') {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const EmployeesPage(),
+                              ),
+                            );
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          const PopupMenuItem(
+                            value: 'import',
+                            child: ListTile(
+                              leading: Icon(Icons.upload_file),
+                              title: Text("Import"),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'export',
+                            child: ListTile(
+                              leading: Icon(Icons.download),
+                              title: Text("Export"),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'employees',
+                            child: ListTile(
+                              leading: Icon(Icons.people),
+                              title: Text("Employees"),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        ],
+                      )
+                    else ...[
+                      _appBarIcon(Icons.upload_file, _handleImport),
+                      _appBarIcon(Icons.download, _handleExport),
+                      _appBarIcon(
+                        Icons.people,
+                        () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const EmployeesPage(),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      Switch(
-                        value: LanguageProvider().isMalayalam,
-                        onChanged: (_) => LanguageProvider().toggleLanguage(),
-                        activeColor: Colors.white,
-                        activeTrackColor: Colors.white30,
-                        inactiveThumbColor: Colors.white,
-                        inactiveTrackColor: Colors.white10,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
                     ],
-                  ),
-                ),
+                  ],
+                ],
               ),
-              const SizedBox(width: 10),
-
-              // Actions
-              if (widget.table.role == 'admin') ...[
-                if (_isSelectionMode)
-                  _appBarIcon(Icons.delete, _initiateBulkDelete),
-                _appBarIcon(
-                  _isSelectionMode ? Icons.close : Icons.check_box_outlined,
-                  _toggleSelectionMode,
-                ),
-              ],
-              _appBarIcon(Icons.refresh, () async {
-                setState(() => _isLoading = true);
-                await _loadData();
-                _showSnack("Data Refreshed");
-              }),
-              if (widget.table.role == 'admin') ...[
-                _appBarIcon(Icons.upload_file, _handleImport),
-                _appBarIcon(Icons.download, _handleExport),
-                _appBarIcon(
-                  Icons.people,
-                  () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const EmployeesPage()),
-                  ),
-                ),
-              ],
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -701,101 +780,277 @@ class _TableDetailPageState extends State<TableDetailPage>
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 900),
-          child: Container(
-            height: 60,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(30),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.1),
-                  blurRadius: 15,
-                  offset: const Offset(0, 5),
-                ),
-              ],
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: [
-                // Dropdown
-                Container(
-                  padding: const EdgeInsets.only(left: 16, right: 8),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _searchColumnKey,
-                      icon: const Icon(
-                        Icons.keyboard_arrow_down,
-                        color: Color(0xFF3F51B5),
-                      ),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF3F51B5),
-                      ),
-                      items: searchColumns
-                          .map(
-                            (col) => DropdownMenuItem(
-                              value: col.key,
-                              child: TranslatableText(col.label),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (val) =>
-                          setState(() => _searchColumnKey = val!),
-                    ),
-                  ),
-                ),
-                Container(width: 1, height: 30, color: Colors.grey.shade300),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final bool isMobile = constraints.maxWidth < 600;
 
-                // Text Field
-                Expanded(
-                  child: TextField(
-                    decoration: const InputDecoration(
-                      hintText: "Search...",
-                      border: InputBorder.none,
-                      prefixIcon: Icon(Icons.search, color: Colors.grey),
-                      contentPadding: EdgeInsets.symmetric(vertical: 15),
+              return Container(
+                height: 60,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(30),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.1),
+                      blurRadius: 15,
+                      offset: const Offset(0, 5),
                     ),
-                    onChanged: (val) => setState(() => _searchQuery = val),
-                  ),
-                ),
-
-                // Sort/Filter Buttons
-                Row(
-                  children: [
-                    IconButton(
-                      icon: Icon(
-                        _sortBalanceHighToLow == null
-                            ? Icons.sort
-                            : (_sortBalanceHighToLow!
-                                  ? Icons.arrow_downward
-                                  : Icons.arrow_upward),
-                        color: _sortBalanceHighToLow == null
-                            ? Colors.grey
-                            : const Color(0xFF3F51B5),
-                      ),
-                      onPressed: () => setState(() {
-                        if (_sortBalanceHighToLow == null)
-                          _sortBalanceHighToLow = true;
-                        else if (_sortBalanceHighToLow == true)
-                          _sortBalanceHighToLow = false;
-                        else
-                          _sortBalanceHighToLow = null;
-                      }),
-                      tooltip: "Sort by Balance",
-                    ),
-                    _statusChip("All", Colors.blue),
-                    const SizedBox(width: 4),
-                    _statusChip("Pending", Colors.red),
-                    const SizedBox(width: 4),
-                    _statusChip("Completed", Colors.green),
-                    const SizedBox(width: 8),
                   ],
                 ),
-              ],
-            ),
+                padding: const EdgeInsets.only(left: 16, right: 8),
+                child: Row(
+                  children: [
+                    // Dropdown
+                    DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: _searchColumnKey,
+                        icon: const Icon(
+                          Icons.keyboard_arrow_down,
+                          color: Color(0xFF3F51B5),
+                        ),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF3F51B5),
+                          fontSize: 13,
+                        ),
+                        items: searchColumns
+                            .map(
+                              (col) => DropdownMenuItem(
+                                value: col.key,
+                                child: TranslatableText(col.label),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (val) =>
+                            setState(() => _searchColumnKey = val!),
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 30,
+                      color: Colors.grey.shade300,
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+
+                    // Text Field
+                    Expanded(
+                      child: TextField(
+                        decoration: const InputDecoration(
+                          hintText: "Search...",
+                          border: InputBorder.none,
+                          prefixIcon: Icon(Icons.search, color: Colors.grey),
+                          contentPadding: EdgeInsets.symmetric(vertical: 15),
+                          isDense: true,
+                        ),
+                        onChanged: (val) => setState(() => _searchQuery = val),
+                      ),
+                    ),
+
+                    // Filter/Sort Controls
+                    if (isMobile)
+                      // Mobile: Show Filter Icon
+                      IconButton(
+                        icon: const Icon(Icons.tune, color: Color(0xFF3F51B5)),
+                        onPressed: _showFilterSheet,
+                        tooltip: "Filter & Sort",
+                      )
+                    else
+                      // Desktop: Show Inline Controls
+                      Row(
+                        children: [
+                          _buildSortButton(),
+                          _statusChip("All", Colors.blue),
+                          const SizedBox(width: 4),
+                          _statusChip("Pending", Colors.red),
+                          const SizedBox(width: 4),
+                          _statusChip("Completed", Colors.green),
+                          const SizedBox(width: 8),
+                        ],
+                      ),
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildSortButton() {
+    return IconButton(
+      icon: Icon(
+        _sortBalanceHighToLow == null
+            ? Icons.sort
+            : (_sortBalanceHighToLow!
+                  ? Icons.arrow_downward
+                  : Icons.arrow_upward),
+        color: _sortBalanceHighToLow == null
+            ? Colors.grey
+            : const Color(0xFF3F51B5),
+      ),
+      onPressed: () => setState(() {
+        if (_sortBalanceHighToLow == null)
+          _sortBalanceHighToLow = true;
+        else if (_sortBalanceHighToLow == true)
+          _sortBalanceHighToLow = false;
+        else
+          _sortBalanceHighToLow = null;
+      }),
+      tooltip: "Sort by Balance",
+    );
+  }
+
+  void _showFilterSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            // Use main setState to update parent, but we might need to reflect changes here
+            // Actually, since we update parent variables, calling main setState is enough if we rebuild sheet?
+            // Or just use main setState.
+            return Container(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    "Sort & Filter",
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF3F51B5),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Sort
+                  const Text(
+                    "Sort via Balance",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.sort,
+                          color: _sortBalanceHighToLow == null
+                              ? Colors.white
+                              : Colors.blue.shade900,
+                        ),
+                        label: const Text("Default"),
+                        backgroundColor: _sortBalanceHighToLow == null
+                            ? Colors.blue
+                            : Colors.grey.shade200,
+                        labelStyle: TextStyle(
+                          color: _sortBalanceHighToLow == null
+                              ? Colors.white
+                              : Colors.black,
+                        ),
+                        onPressed: () {
+                          setState(() => _sortBalanceHighToLow = null);
+                          setSheetState(() {});
+                        },
+                      ),
+                      const SizedBox(width: 10),
+                      ActionChip(
+                        avatar: const Icon(Icons.arrow_downward, size: 16),
+                        label: const Text("High to Low"),
+                        backgroundColor: _sortBalanceHighToLow == true
+                            ? Colors.blue
+                            : Colors.grey.shade200,
+                        labelStyle: TextStyle(
+                          color: _sortBalanceHighToLow == true
+                              ? Colors.white
+                              : Colors.black,
+                        ),
+                        onPressed: () {
+                          setState(() => _sortBalanceHighToLow = true);
+                          setSheetState(() {});
+                        },
+                      ),
+                      const SizedBox(width: 10),
+                      ActionChip(
+                        avatar: const Icon(Icons.arrow_upward, size: 16),
+                        label: const Text("Low to High"),
+                        backgroundColor: _sortBalanceHighToLow == false
+                            ? Colors.blue
+                            : Colors.grey.shade200,
+                        labelStyle: TextStyle(
+                          color: _sortBalanceHighToLow == false
+                              ? Colors.white
+                              : Colors.black,
+                        ),
+                        onPressed: () {
+                          setState(() => _sortBalanceHighToLow = false);
+                          setSheetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Filter
+                  const Text(
+                    "Filter Status",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    children: [
+                      _filterChipOption("All", setSheetState),
+                      _filterChipOption("Pending", setSheetState),
+                      _filterChipOption("Completed", setSheetState),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.pop(context),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF3F51B5),
+                      ),
+                      child: const Text(
+                        "Done",
+                        style: TextStyle(color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _filterChipOption(String status, StateSetter setSheetState) {
+    bool isSelected = _statusFilter == status;
+    return ChoiceChip(
+      label: TranslatableText(status),
+      selected: isSelected,
+      selectedColor: const Color(0xFF3F51B5),
+      labelStyle: TextStyle(color: isSelected ? Colors.white : Colors.black),
+      onSelected: (val) {
+        if (val) {
+          setState(() => _statusFilter = status);
+          setSheetState(() {});
+        }
+      },
     );
   }
 
@@ -882,7 +1137,12 @@ class _TableDetailPageState extends State<TableDetailPage>
                       builder: (context) => CustomerDetailPage(
                         customer: cust,
                         onDelete: _handleDelete,
-                        onUpdate: () async {},
+                        onUpdate: () async {
+                          // Save changes to backend
+                          await ApiService.saveCustomer(cust);
+                          // Refresh local UI
+                          setState(() {});
+                        },
                         currentUser: widget.table,
                       ),
                     ),
