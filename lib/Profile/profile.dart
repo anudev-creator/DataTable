@@ -39,6 +39,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
 
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
+  final TextEditingController _customAmountCtrl =
+      TextEditingController(); // Added controller
 
   @override
   void initState() {
@@ -58,6 +60,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   @override
   void dispose() {
     _animController.dispose();
+    _customAmountCtrl.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -79,29 +82,88 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     });
   }
 
+  List<String> _paymentOptions = ["New Plan"];
+
   void _determinePaymentDropdownOptions() {
-    if (widget.customer.history.isEmpty) {
-      _paymentType = "New Plan";
-      _selectedAmount = "100";
-      return;
+    _paymentOptions = ["New Plan"];
+
+    // 1. Balance Payment Option
+    if (_totalBalanceDisplay > 0) {
+      _paymentOptions.add(
+        "Balance Payment: (₹${_totalBalanceDisplay.toStringAsFixed(0)})",
+      );
     }
 
-    try {
-      final dueRecord = widget.customer.history.firstWhere(
-        (e) => e['isDue'] == true,
+    // 2. Latest Pending Bill Option
+    // Logic: Show "Pay Due" ONLY if the absolute latest entry in history is overdue.
+    // We do not want to show "Pay Due" for older backlogs if the current cycle is clear.
+
+    if (widget.customer.history.isNotEmpty) {
+      // Create a sorted copy of history to find the absolute latest active event
+      // We must exclude "Upcoming" bills (Pending but NOT Due) because they block the current due bill.
+      var activeHistory = widget.customer.history.where((e) {
+        // Keep if it is Due (Current/Past Pending) OR if it is Paid (Past)
+        // Exclude if it is Future Pending (isDue == false && status == Pending)
+        return e['isDue'] == true || e['status'] != 'Pending';
+      }).toList();
+
+      activeHistory.sort(
+        (a, b) =>
+            DateTime.parse(b['date']).compareTo(DateTime.parse(a['date'])),
       );
-      _paymentType = "Pay Due: ${dueRecord['date']} (₹${dueRecord['amount']})";
-      _selectedAmount = dueRecord['amount'].toString();
-    } catch (e) {
-      _paymentType = "New Plan";
-      try {
-        final lastPaid = widget.customer.history.lastWhere(
-          (e) => e['status'] != 'Pending',
+
+      if (activeHistory.isNotEmpty) {
+        var absoluteLatest = activeHistory.first;
+
+        if (absoluteLatest['isDue'] == true) {
+          _paymentOptions.add(
+            "Pay Due: ${absoluteLatest['date']} (₹${absoluteLatest['amount']})",
+          );
+        }
+      }
+    }
+
+    // Set initial selection logic
+    if (_paymentType == null || !_paymentOptions.contains(_paymentType)) {
+      // Default priority: Pay Due -> Balance Payment -> New Plan
+      if (_paymentOptions.any((e) => e.startsWith("Pay Due"))) {
+        _paymentType = _paymentOptions.firstWhere(
+          (e) => e.startsWith("Pay Due"),
         );
-        _selectedAmount = lastPaid['amount'].toString();
+      } else if (_paymentOptions.any((e) => e.startsWith("Balance Payment"))) {
+        _paymentType = _paymentOptions.firstWhere(
+          (e) => e.startsWith("Balance Payment"),
+        );
+      } else {
+        _paymentType = "New Plan";
+      }
+    }
+
+    _updateSelectedAmount();
+  }
+
+  void _updateSelectedAmount() {
+    if (_paymentType == null) return;
+
+    if (_paymentType!.startsWith("Pay Due")) {
+      try {
+        final dueRecord = widget.customer.history.firstWhere(
+          (e) => e['isDue'] == true && _paymentType!.contains(e['date']),
+          orElse: () => {},
+        );
+        if (dueRecord.isNotEmpty) {
+          _selectedAmount = dueRecord['amount'].toString();
+        }
       } catch (e) {
         _selectedAmount = "100";
       }
+    } else if (_paymentType!.startsWith("Balance Payment")) {
+      _selectedAmount = "";
+      _customAmountCtrl.text = ""; // Start empty as requested
+    } else if (_paymentType == "New Plan") {
+      // Keep existing logic or default
+      _selectedAmount = "";
+      _customAmountCtrl.text = "";
     }
   }
 
@@ -111,8 +173,31 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     String todayStr =
         "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
 
+    // Capture the amount strictly before any resets
+    String finalAmount = _selectedAmount ?? "0";
+    if (_paymentType != null &&
+        (_paymentType!.startsWith("Balance Payment") ||
+            _paymentType == "New Plan")) {
+      double val = double.tryParse(_customAmountCtrl.text) ?? 0.0;
+      finalAmount = val.toStringAsFixed(0);
+    }
+
     setState(() {
-      if (_paymentType != null && _paymentType!.startsWith("Pay Due")) {
+      if (_paymentType != null && _paymentType!.startsWith("Balance Payment")) {
+        // Decoupled Balance Payment Logic
+        // Just add a new entry. BillingLogic will handle the subtraction.
+        widget.customer.history.add({
+          'date': todayStr,
+          'paid_on': todayStr,
+          'amount': finalAmount,
+          'plan': 'Balance', // Special flag
+          'status': txnId,
+          'isDue': false,
+        });
+
+        // We do NOT clear due items anymore. They remain as "Due" in history,
+        // but the balance calculation will subtract this payment from the total.
+      } else if (_paymentType != null && _paymentType!.startsWith("Pay Due")) {
         String targetDate = _paymentType!.split(": ")[1].split(" (")[0];
         int index = widget.customer.history.indexWhere(
           (e) => e['date'] == targetDate,
@@ -124,10 +209,11 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           widget.customer.history[index]['isDue'] = false;
         }
       } else {
+        // Standard / New Plan addition
         widget.customer.history.add({
           'date': todayStr,
           'paid_on': todayStr,
-          'amount': _selectedAmount,
+          'amount': finalAmount,
           'plan': 'Standard',
           'status': txnId,
           'isDue': false,
@@ -151,7 +237,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
       });
     });
 
-    _showSuccessPopup(txnId, todayStr);
+    _showSuccessPopup(txnId, todayStr, finalAmount);
   }
 
   void _showEditModal() {
@@ -228,17 +314,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
 
   @override
   Widget build(BuildContext context) {
-    List<String> options = ["New Plan"];
-    var dueItems = widget.customer.history
-        .where((e) => e['isDue'] == true)
-        .toList();
-    dueItems.sort(
-      (a, b) => DateTime.parse(a['date']).compareTo(DateTime.parse(b['date'])),
-    );
-
-    for (var item in dueItems) {
-      options.add("Pay Due: ${item['date']} (₹${item['amount']})");
-    }
+    // Options are already determined in _refreshPageLogic -> _determinePaymentDropdownOptions
+    List<String> options = _paymentOptions;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF0F2F5),
@@ -249,6 +326,14 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             floating: false,
             pinned: true,
             backgroundColor: primaryBlue,
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.print, color: Colors.white),
+                onPressed: () =>
+                    PdfService.generateCustomerHistory(widget.customer),
+                tooltip: "Print History",
+              ),
+            ],
             flexibleSpace: FlexibleSpaceBar(
               background: Container(
                 decoration: const BoxDecoration(
@@ -402,10 +487,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
               onChanged: (v) {
                 setState(() {
                   _paymentType = v;
-                  if (v != null && v.startsWith("Pay Due")) {
-                    String amt = v.split("₹")[1].split(")")[0];
-                    _selectedAmount = amt;
-                  }
+                  _updateSelectedAmount();
                 });
               },
             ),
@@ -415,26 +497,42 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: _paymentType == "New Plan"
-                ? Colors.grey.shade50
-                : Colors.grey.shade100,
+            color: Colors.grey.shade50, // Simplified color logic
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: Colors.grey.shade200),
           ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: _amounts.contains(_selectedAmount)
-                  ? _selectedAmount
-                  : _amounts.first,
-              isExpanded: true,
-              items: _amounts
-                  .map((e) => DropdownMenuItem(value: e, child: Text(e)))
-                  .toList(),
-              onChanged: _paymentType == "New Plan"
-                  ? (v) => setState(() => _selectedAmount = v)
-                  : null,
-            ),
-          ),
+          child:
+              _paymentType != null &&
+                  (_paymentType!.startsWith("Balance Payment") ||
+                      _paymentType == "New Plan")
+              ? TextField(
+                  controller: _customAmountCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    hintText: "Enter Amount",
+                    prefixText: "₹ ",
+                    prefixStyle: TextStyle(
+                      color: Colors.black,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  onChanged: (v) {
+                    _selectedAmount = v;
+                  },
+                )
+              : Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    "Amount: ₹${_selectedAmount ?? '0'}",
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87,
+                    ),
+                  ),
+                ),
         ),
         const SizedBox(height: 24),
         SizedBox(
@@ -510,7 +608,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     ),
   );
 
-  void _showSuccessPopup(String txnId, String dateStr) {
+  void _showSuccessPopup(String txnId, String dateStr, String amount) {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -531,7 +629,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             ),
             const SizedBox(height: 20),
             Text(
-              "Transaction: $txnId\nDate: $dateStr\nAmount: ₹$_selectedAmount",
+              "Transaction: $txnId\nDate: $dateStr\nAmount: ₹$amount",
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
@@ -544,7 +642,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                         customer: widget.customer,
                         txnId: txnId,
                         date: dateStr,
-                        amount: _selectedAmount ?? "0",
+                        amount: amount,
                       );
                     },
                     icon: const Icon(Icons.print),

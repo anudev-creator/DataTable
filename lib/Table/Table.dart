@@ -34,6 +34,8 @@ class _TableDetailPageState extends State<TableDetailPage>
   String _searchQuery = "";
   String _searchColumnKey = "name";
   String _statusFilter = "All";
+  String _pendingDurationFilter = "All"; // New Filter State
+
   bool? _sortBalanceHighToLow;
 
   // Column Visibility State
@@ -447,12 +449,61 @@ class _TableDetailPageState extends State<TableDetailPage>
   List<CustomerModel> get _filteredCustomers {
     List<CustomerModel> result = List.from(_customers);
 
-    // Status
+    // 1. Status Filter
     if (_statusFilter != "All") {
       result = result.where((c) => c.status == _statusFilter).toList();
     }
 
-    // Search
+    // 2. Pending Duration Filter (New)
+    if (_pendingDurationFilter != "All") {
+      final now = DateTime.now();
+      int minDays = 0;
+
+      switch (_pendingDurationFilter) {
+        case "1 Month+":
+          minDays = 30;
+          break;
+        case "2 Months+":
+          minDays = 60;
+          break;
+        case "3 Months+":
+          minDays = 90;
+          break;
+        case "6 Months+":
+          minDays = 180;
+          break;
+        case "1 Year+":
+          minDays = 365;
+          break;
+        case "2 Years+":
+          minDays = 730;
+          break;
+      }
+
+      result = result.where((c) {
+        // Find all pending bills
+        var pendingBills = c.history.where((h) => h['isDue'] == true).toList();
+        if (pendingBills.isEmpty) return false;
+
+        // Find the oldest pending bill
+        // Sort ascending by date (oldest first)
+        pendingBills.sort(
+          (a, b) =>
+              DateTime.parse(a['date']).compareTo(DateTime.parse(b['date'])),
+        );
+        var oldestBill = pendingBills.first;
+
+        try {
+          final billDate = DateTime.parse(oldestBill['date']);
+          final difference = now.difference(billDate).inDays;
+          return difference >= minDays;
+        } catch (e) {
+          return false;
+        }
+      }).toList();
+    }
+
+    // 3. Search
     if (_searchQuery.isNotEmpty) {
       final query = _searchQuery.toLowerCase();
       result = result.where((c) {
@@ -480,7 +531,7 @@ class _TableDetailPageState extends State<TableDetailPage>
       }).toList();
     }
 
-    // Sort
+    // 4. Sort
     if (_sortBalanceHighToLow != null) {
       result.sort((a, b) {
         double balA = double.tryParse(a.balance) ?? 0.0;
@@ -675,14 +726,19 @@ class _TableDetailPageState extends State<TableDetailPage>
                     // On Mobile: Only show checkboxes if selection mode is active, or if adequate space?
                     // We'll keep delete/check visible as they are context-specific interactions
                     if (_isSelectionMode)
-                      _appBarIcon(Icons.delete, _initiateBulkDelete),
+                      _appBarIcon(
+                        Icons.delete,
+                        "Delete Selected",
+                        _initiateBulkDelete,
+                      ),
                     _appBarIcon(
                       _isSelectionMode ? Icons.close : Icons.check_box_outlined,
+                      _isSelectionMode ? "Cancel Selection" : "Select Rows",
                       _toggleSelectionMode,
                     ),
                   ],
 
-                  _appBarIcon(Icons.refresh, () async {
+                  _appBarIcon(Icons.refresh, "Refresh Data", () async {
                     setState(() => _isLoading = true);
                     await _loadData();
                     _showSnack("Data Refreshed");
@@ -733,10 +789,19 @@ class _TableDetailPageState extends State<TableDetailPage>
                         ],
                       )
                     else ...[
-                      _appBarIcon(Icons.upload_file, _handleImport),
-                      _appBarIcon(Icons.download, _handleExport),
+                      _appBarIcon(
+                        Icons.upload_file,
+                        "Import Excel",
+                        _handleImport,
+                      ),
+                      _appBarIcon(
+                        Icons.download,
+                        "Export Excel",
+                        _handleExport,
+                      ),
                       _appBarIcon(
                         Icons.people,
+                        "Manage Employees",
                         () => Navigator.push(
                           context,
                           MaterialPageRoute(
@@ -755,7 +820,7 @@ class _TableDetailPageState extends State<TableDetailPage>
     );
   }
 
-  Widget _appBarIcon(IconData icon, VoidCallback onTap) {
+  Widget _appBarIcon(IconData icon, String tooltip, VoidCallback onTap) {
     return Container(
       margin: const EdgeInsets.only(left: 8),
       decoration: BoxDecoration(
@@ -765,7 +830,7 @@ class _TableDetailPageState extends State<TableDetailPage>
       child: IconButton(
         icon: Icon(icon, color: Colors.white, size: 20),
         onPressed: onTap,
-        tooltip: "Action",
+        tooltip: tooltip,
       ),
     );
   }
@@ -859,6 +924,7 @@ class _TableDetailPageState extends State<TableDetailPage>
                       Row(
                         children: [
                           _buildSortButton(),
+                          _buildDurationFilter(),
                           _statusChip("All", Colors.blue),
                           const SizedBox(width: 4),
                           _statusChip("Pending", Colors.red),
@@ -872,6 +938,35 @@ class _TableDetailPageState extends State<TableDetailPage>
               );
             },
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDurationFilter() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _pendingDurationFilter,
+          isDense: true,
+          style: const TextStyle(fontSize: 12, color: Colors.black),
+          items: [
+            "All",
+            "1 Month+",
+            "2 Months+",
+            "3 Months+",
+            "6 Months+",
+            "1 Year+",
+            "2 Years+",
+          ].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+          onChanged: (val) => setState(() => _pendingDurationFilter = val!),
         ),
       ),
     );
@@ -926,6 +1021,40 @@ class _TableDetailPageState extends State<TableDetailPage>
                       fontWeight: FontWeight.bold,
                       color: Color(0xFF3F51B5),
                     ),
+                  ),
+                  const SizedBox(height: 20),
+
+                  // Duration Filter
+                  const Text(
+                    "Pending Duration",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children:
+                        [
+                          "All",
+                          "1 Month+",
+                          "2 Months+",
+                          "6 Months+",
+                          "1 Year+",
+                        ].map((e) {
+                          final isSelected = _pendingDurationFilter == e;
+                          return ChoiceChip(
+                            label: Text(e),
+                            selected: isSelected,
+                            onSelected: (val) {
+                              // Update parent state
+                              setState(() => _pendingDurationFilter = e);
+                              // Update sheet state
+                              setSheetState(() {});
+                            },
+                          );
+                        }).toList(),
                   ),
                   const SizedBox(height: 20),
 

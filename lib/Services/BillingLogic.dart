@@ -61,110 +61,103 @@ class BillingLogic {
   /// 3. Fills gaps between payments.
   /// 4. Adds the next future/due bill.
   static void updateBills(CustomerModel customer, DateTime systemDate) {
-    // 1. Separate Paid vs Pending
-    // We treat existing 'Pending' bills as temporary/calculated.
-    // 'Paid' bills are the source of truth.
-    List<Map<String, dynamic>> paidBills = customer.history
-        .where((e) => e['status'] != 'Pending')
-        .toList();
+    // 1. Separate Bills
+    // 'Balance' plan items are credits, they don't affect the cycle.
+    // 'Pending' items are likely previous auto-generated, we'll regenerate them.
+    List<Map<String, dynamic>> cycleBills = [];
+    List<Map<String, dynamic>> balanceBills = [];
 
-    if (paidBills.isEmpty) {
-      // New customer logic could go here if needed,
-      // ensuring at least one initial bill if desired.
-      // For now, if no history, just return 0 balance.
+    for (var item in customer.history) {
+      if (item['plan'] == 'Balance') {
+        balanceBills.add(item);
+      } else if (item['status'] != 'Pending') {
+        cycleBills.add(item);
+      }
+    }
+
+    if (cycleBills.isEmpty) {
+      // No cycle bills.
+      // If we have balance payments, they are just credits against nothing?
+      // Or maybe initial setup. For now, standard logic.
       customer.balance = "0";
       customer.status = "Completed";
 
-      // Cleanup history to be empty just in case
+      // Keep balance bills if any?
       customer.history.clear();
+      customer.history.addAll(balanceBills);
+
+      // Calculate credit if any
+      double credit = 0.0;
+      for (var b in balanceBills) {
+        credit += double.tryParse(b['amount'].toString()) ?? 0.0;
+      }
+      if (credit > 0) {
+        customer.balance =
+            "-${credit.toStringAsFixed(0)}"; // Negative balance means credit
+      }
       return;
     }
 
-    // 2. Sort Paid Bills by DATE strictly
-    paidBills.sort((a, b) {
+    // 2. Sort Cycle Bills by DATE strictly
+    cycleBills.sort((a, b) {
       DateTime dA = _parseDateLocal(a['date']);
       DateTime dB = _parseDateLocal(b['date']);
       return dA.compareTo(dB);
     });
 
-    // We will build a NEW history list strictly
     List<Map<String, dynamic>> newHistory = [];
-
-    // Normalize System Date for comparison (Midnight Local)
     DateTime normalizedSystemDate = DateTime(
       systemDate.year,
       systemDate.month,
       systemDate.day,
     );
 
-    // 3. Process Paid Bills and Fill Gaps
-    for (int i = 0; i < paidBills.length; i++) {
-      var currentBill = paidBills[i];
+    // 3. Process Cycle Bills (Timeline/Gap Filling)
+    for (int i = 0; i < cycleBills.length; i++) {
+      var currentBill = cycleBills[i];
 
-      // Add the actual paid bill to history
-      // Ensure paid_on is set (migration)
       if (currentBill['paid_on'] == null) {
         currentBill['paid_on'] = currentBill['date'];
       }
-
-      // Format date strictly to remove time components
       currentBill['date'] = _formatDate(_parseDateLocal(currentBill['date']));
       newHistory.add(currentBill);
 
-      // If this is the last paid bill, we stop GAP filling and move to FUTURE projection
-      if (i == paidBills.length - 1) break;
+      if (i == cycleBills.length - 1) break;
 
-      // Gap Fill Logic:
-      // Calculate Expected Next based on CURRENT Bill
       DateTime payDate = _parseDateLocal(currentBill['date']);
       DateTime expectedNext = getNextRechargeDate(payDate);
-
-      DateTime nextActualDate = _parseDateLocal(paidBills[i + 1]['date']);
-
-      // While Expected Next is BEFORE the Next Actual Payment (with buffer), insert a "Missed" bill
-      // Buffer: If user pays on July 12, and Expected was July 1, that's fine, it covers July 1.
-      // But if Expected was July 1 and next pay is Aug 15, then July 1 is MISSED.
-      // We use a ~25 day buffer. If pay is > 25 days late, we assume a missed cycle.
+      DateTime nextActualDate = _parseDateLocal(cycleBills[i + 1]['date']);
 
       int safety = 0;
       while (nextActualDate.difference(expectedNext).inDays > 25 &&
           safety < 24) {
         String missedDateStr = _formatDate(expectedNext);
-
         newHistory.add({
           'date': missedDateStr,
           'amount': currentBill['amount'],
           'plan': currentBill['plan'] ?? 'Standard',
           'status': 'Pending',
-          'isDue': true, // It is in the past, so it was due
+          'isDue': true,
         });
-
-        // Calculate next expected from THIS missed bill
-        // Note: If a bill is missed (Pending), the rule is usually standard monthly cycle
-        // or same as previous rule. Here we assume standard monthly progression for missed bills?
-        // Or recursively apply rules?
-        // Simple approach: Missed bills usually land on fixed dates (1, 15, 25).
-        // Let's use the same logic: If due on 1st, next is 1st next month.
-        // If due on 15th, next is 15th next month.
         expectedNext = getNextRechargeDate(expectedNext);
         safety++;
       }
     }
 
-    // 4. Future Projection (Loop until we reach the future)
+    // 4. Future Projection
     if (newHistory.isNotEmpty) {
       int safety = 0;
       while (true) {
-        // Find the last record's effective date
-        var lastItem = newHistory.last;
-        DateTime lastDate = _parseDateLocal(lastItem['date']);
+        var lastItem = newHistory.where((e) => e['status'] != 'Pending').last;
+        // Optimization: Find the last "anchored" date (real payment or generated pending?)
+        // Logic says we project from last ITEM in list, regardless of status?
+        // Actually, if we just added a Pending item, we should project from THAT.
+        lastItem = newHistory.last;
 
-        // Calculate Next Due
+        DateTime lastDate = _parseDateLocal(lastItem['date']);
         DateTime nextDue = getNextRechargeDate(lastDate);
         String nextDueStr = _formatDate(nextDue);
 
-        // Add it as Pending
-        // Comparison needs to be strict date logic
         DateTime justNextDue = DateTime(
           nextDue.year,
           nextDue.month,
@@ -177,33 +170,67 @@ class BillingLogic {
           'amount': lastItem['amount'],
           'plan': lastItem['plan'] ?? 'Standard',
           'status': 'Pending',
-          'isDue': !isFuture, // If today or past, it IS due.
+          'isDue': !isFuture,
         });
 
-        // 1. If we just added a FUTURE bill, we are done "predicting".
-        // 2. OR if we hit a safety limit (prevent infinite loops)
         if (isFuture) break;
-        if (safety > 120) break; // Limit to ~10 years to prevent crash
+        if (safety > 120) break;
         safety++;
       }
     }
 
-    // 5. Update Customer Object
+    // 5. Merge Balance Bills
+    newHistory.addAll(balanceBills);
+
+    // 6. Sort Final History by Date
+    newHistory.sort((a, b) {
+      DateTime dA = _parseDateLocal(a['date']);
+      DateTime dB = _parseDateLocal(b['date']);
+      int cmp = dA.compareTo(dB);
+      if (cmp == 0) {
+        // If dates are equal, put 'Paid' items before 'Pending' items?
+        // Or 'Balance' items last?
+        return 0;
+      }
+      return cmp;
+    });
+
     customer.history.clear();
     customer.history.addAll(newHistory);
 
-    // Calculate Balance
-    double totalDue = 0.0;
+    // 7. Calculate Balance
+    // Sum of all Due Pending items
+    double pendingSum = 0.0;
     bool hasPending = false;
-
     for (var item in customer.history) {
       if (item['status'] == 'Pending' && item['isDue'] == true) {
-        totalDue += double.tryParse(item['amount'].toString()) ?? 0.0;
+        pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
         hasPending = true;
       }
     }
 
-    customer.balance = totalDue.toStringAsFixed(0);
-    customer.status = hasPending ? "Pending" : "Completed";
+    // Sum of all Balance Payments (Credits)
+    // Note: 'Balance' payments in history are "Paid" status (with txnId), but plan is 'Balance'.
+    // They are NOT 'Pending'.
+    // We already excluded them from 'cycleBills', so they aren't part of the timeline logic.
+    // They are just credits waiting to offset the pending sum.
+    double balancePaidSum = 0.0;
+    for (var b in balanceBills) {
+      balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
+    }
+
+    double finalBalance = pendingSum - balancePaidSum;
+
+    // If final balance is negative, it means they overpaid? (Credit)
+    // If positive, they still owe.
+
+    // Logic check: The user said "minimize the amount from the balance".
+    // So yes, Balance = Pending - BalancePayments.
+
+    customer.balance = finalBalance.toStringAsFixed(0);
+    // Status Logic:
+    // If Balance > 0 -> Pending
+    // If Balance <= 0 -> Completed (and maybe show Credit?)
+    customer.status = finalBalance > 0 ? "Pending" : "Completed";
   }
 }
