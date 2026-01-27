@@ -1,27 +1,16 @@
 import 'package:datatable/Data/TableslistData.dart';
 import 'package:datatable/Services/ApiService.dart';
-import 'package:datatable/Services/FileStorageService.dart';
+
 import 'package:datatable/Services/LanguageProvider.dart';
 import 'package:datatable/Services/TranslationService.dart';
 import 'package:datatable/Table/Table.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'dart:ui'; // For BackdropFilter
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // --- DEV: CLEAR DATA ON STARTUP ---
-  print("DEV: Clearing all local data...");
-  try {
-    await const FlutterSecureStorage().deleteAll();
-    await FileStorageService.delete("1_basic_info");
-    await FileStorageService.delete("1_visible_columns");
-    await FileStorageService.delete("sync_history_log");
-  } catch (e) {
-    print("DEV: Error clearing data: $e");
-  }
-  // ----------------------------------
 
   runApp(
     AnimatedBuilder(
@@ -37,8 +26,7 @@ void main() async {
               primary: const Color(0xFF3F51B5),
               secondary: const Color(0xFFFF4081),
             ),
-            fontFamily:
-                'Roboto', // Default, can be changed if google_fonts added
+            textTheme: GoogleFonts.poppinsTextTheme(),
           ),
         );
       },
@@ -63,6 +51,9 @@ class _IDEntryPageState extends State<IDEntryPage>
   late Animation<double> _fadeAnim;
   late Animation<Offset> _slideAnim;
 
+  // --- Secure Storage ---
+  final _storage = const FlutterSecureStorage();
+
   @override
   void initState() {
     super.initState();
@@ -79,6 +70,18 @@ class _IDEntryPageState extends State<IDEntryPage>
         );
 
     _animController.forward();
+    _checkAutoLogin();
+  }
+
+  Future<void> _checkAutoLogin() async {
+    final phone = await _storage.read(key: 'login_phone');
+    final pass = await _storage.read(key: 'login_pass');
+
+    if (phone != null && pass != null) {
+      _idController.text = phone;
+      _passController.text = pass;
+      _handleLogin(isAuto: true);
+    }
   }
 
   @override
@@ -87,7 +90,7 @@ class _IDEntryPageState extends State<IDEntryPage>
     super.dispose();
   }
 
-  Future<void> _handleLogin() async {
+  Future<void> _handleLogin({bool isAuto = false}) async {
     if (_idController.text.isEmpty || _passController.text.isEmpty) {
       _showSnack("Please enter ID and Password", Colors.orange);
       return;
@@ -100,8 +103,7 @@ class _IDEntryPageState extends State<IDEntryPage>
 
       final user = employees.firstWhere(
         (e) =>
-            (e.employeeId == _idController.text.trim() ||
-                e.phoneNumber == _idController.text.trim()) &&
+            e.phoneNumber == _idController.text.trim() &&
             e.password == _passController.text.trim(),
         orElse: () =>
             AdminItem(id: '', englishName: '', localName: '', iconCode: 0),
@@ -109,13 +111,25 @@ class _IDEntryPageState extends State<IDEntryPage>
 
       if (mounted) {
         if (user.id.isNotEmpty) {
-          // Success Animation before navigate
-          await Future.delayed(const Duration(milliseconds: 300));
+          // Save Credentials securely
+          await _storage.write(
+            key: 'login_phone',
+            value: _idController.text.trim(),
+          );
+          await _storage.write(
+            key: 'login_pass',
+            value: _passController.text.trim(),
+          );
+
+          // Success Animation before navigate (skip if auto)
+          if (!isAuto) {
+            await Future.delayed(const Duration(milliseconds: 300));
+          }
 
           final defaultTable = AdminItem(
             id: "1",
-            englishName: "Main Table",
-            localName: "Table 1",
+            englishName: user.englishName,
+            localName: user.localName,
             iconCode: 0xe62e,
             role: user.role,
             employeeId: user.employeeId,
@@ -133,7 +147,12 @@ class _IDEntryPageState extends State<IDEntryPage>
             ),
           );
         } else {
-          _showSnack("Invalid Credentials!", Colors.redAccent);
+          // Clear invalid credentials if auto login fails
+          if (isAuto) {
+            await _storage.deleteAll();
+          } else {
+            _showSnack("Invalid Credentials!", Colors.redAccent);
+          }
         }
       }
     } catch (e) {
@@ -168,11 +187,11 @@ class _IDEntryPageState extends State<IDEntryPage>
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              Color(0xFF3F51B5), // Primary Blue
-              Color(0xFF7986CB), // Lighter Blue
-              Color(0xFF1E88E5), // Material Blue
+              Color(0xFF0F2027), // Deep Night Blue
+              Color(0xFF203A43), // Dark Teal
+              Color(0xFF2C5364), // Cyber Blue
             ],
-            stops: [0.2, 0.6, 1.0],
+            stops: [0.1, 0.5, 0.9],
           ),
         ),
         child: Stack(
@@ -204,27 +223,34 @@ class _IDEntryPageState extends State<IDEntryPage>
                           children: [
                             // Logo / Icon
                             Container(
-                              padding: const EdgeInsets.all(20),
+                              width: 120, // Explicit size for avatar
+                              height: 120,
                               decoration: BoxDecoration(
-                                color: Colors.white,
+                                color: Colors.black, // Dark bg for the avatar
                                 shape: BoxShape.circle,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.black.withOpacity(0.2),
+                                    color: Colors.black.withOpacity(0.3),
                                     blurRadius: 20,
                                     offset: const Offset(0, 10),
                                   ),
                                 ],
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 2,
+                                ), // White border ring
                               ),
-                              child: const Icon(
-                                Icons.admin_panel_settings,
-                                size: 50,
-                                color: Color(0xFF3F51B5),
+                              child: ClipOval(
+                                child: Image.asset(
+                                  'AppLogo.png',
+                                  fit: BoxFit.cover, // Fill the circle
+                                ),
                               ),
                             ),
                             const SizedBox(height: 20),
                             const TranslatableText(
-                              "Admin Portal",
+                              "Media Communication Villiappally",
+                              textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 28,
                                 fontWeight: FontWeight.bold,
@@ -241,11 +267,12 @@ class _IDEntryPageState extends State<IDEntryPage>
                             ),
                             const SizedBox(height: 8),
                             const Text(
-                              "Sign in to manage your empire",
+                              "MCV App",
                               style: TextStyle(
                                 color: Colors.white70,
-                                fontSize: 16,
-                                fontStyle: FontStyle.italic,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w500,
+                                letterSpacing: 1.5,
                               ),
                             ),
                           ],
@@ -298,8 +325,8 @@ class _IDEntryPageState extends State<IDEntryPage>
                                   const SizedBox(height: 30),
                                   _modernTextField(
                                     controller: _idController,
-                                    icon: Icons.person_outline,
-                                    hint: "Employee ID",
+                                    icon: Icons.phone,
+                                    hint: "Phone Number",
                                   ),
                                   const SizedBox(height: 20),
                                   _modernTextField(

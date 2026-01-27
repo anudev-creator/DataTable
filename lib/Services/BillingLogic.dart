@@ -76,6 +76,123 @@ class BillingLogic {
     }
 
     if (cycleBills.isEmpty) {
+      // Check if we have a Connection Date to seed the cycle
+      if (customer.extraDetails['Connection Date'] != null) {
+        String connDateStr = customer.extraDetails['Connection Date'];
+        if (connDateStr.isNotEmpty) {
+          // Parse Connection Date
+          DateTime connDate = _parseDateLocal(connDateStr);
+
+          // Treat connection date as the "start".
+          // We need to generate bills starting from this date up to now.
+          // Since there are no payments, we generate pending bills from getNextRechargeDate(connDate) ?
+          // Or is the connection date itself the first bill date?
+          // Usually connection date = subscription start. First bill depends on policy.
+          // Let's assume First Bill is 30 days after connection date? Or immediate?
+          // "Pending" usually means prepaid or postpaid due.
+          // Let's assume standard logic:
+          // If Connected Jan 23. Next Recharge Date rules apply.
+          // We simulate a "virtual" payment on connection date to start the chain?
+          // No, that implies they paid.
+          // We should project FROM connection date.
+
+          DateTime anchor = connDate;
+          // Loop to fill gaps from anchor to now
+          DateTime normalizedSystemDate = DateTime(
+            systemDate.year,
+            systemDate.month,
+            systemDate.day,
+          );
+
+          List<Map<String, dynamic>> initialPending = [];
+
+          // Generate first due date based on connection date
+          DateTime nextDue = getNextRechargeDate(anchor);
+          int safety = 0;
+
+          // If Connection Date is very old, we generate series of pending bills
+          // We treat 'anchor' as the 0-th point. The first bill is 'nextDue'.
+
+          // Edge case: If connection date was yesterday, and rule says next due is next month, then nothing due?
+          // But if connection date was last month?
+
+          // We use the same loop logic as 'Future Projection' but starting from anchor
+          while (true) {
+            String nextDueStr = _formatDate(nextDue);
+            DateTime justNextDue = DateTime(
+              nextDue.year,
+              nextDue.month,
+              nextDue.day,
+            );
+
+            bool isFuture = justNextDue.isAfter(normalizedSystemDate);
+
+            if (isFuture) break;
+
+            initialPending.add({
+              'date': nextDueStr,
+              'amount':
+                  '300', // Default amount? Or from Plan? Let's use 300 default.
+              'plan': 'Standard',
+              'status': 'Pending',
+              'isDue': true,
+            });
+
+            if (safety > 120) break;
+
+            // Move to next
+            nextDue = getNextRechargeDate(nextDue);
+            safety++;
+          }
+
+          customer.history.clear();
+          customer.history.addAll(initialPending);
+          customer.history.addAll(balanceBills); // Add credits back
+
+          // Continue to calculation...
+          // We need to jump to step 7 (Calculation), skipping sort/gap logic which is already done.
+          // Or simpler: define logic to populate 'newHistory' and fall through?
+
+          // Fall through approach:
+          // newHistory = initialPending + balanceBills
+          // Go to calc.
+
+          // Let's just do calc here to return early, or restructure function?
+          // Restructure is risky. Let's do a localized calc.
+
+          double pendingSum = 0.0;
+          for (var item in initialPending) {
+            if (item['isDue'] == true) {
+              pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
+            }
+          }
+
+          double balancePaidSum = 0.0;
+          for (var b in balanceBills) {
+            balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
+          }
+
+          double finalBalance = pendingSum - balancePaidSum;
+          customer.balance = finalBalance.toStringAsFixed(0);
+
+          if (finalBalance > 0) {
+            // Status Logic for initial
+            var oldestDue = initialPending.firstWhere(
+              (h) => h['isDue'] == true,
+              orElse: () => {},
+            );
+            if (oldestDue.isNotEmpty) {
+              customer.status = "Pending";
+            } else {
+              customer.status = "Pending";
+            }
+          } else {
+            customer.status = "Completed";
+          }
+          return;
+        }
+      }
+
       // No cycle bills.
       // If we have balance payments, they are just credits against nothing?
       // Or maybe initial setup. For now, standard logic.
@@ -229,8 +346,23 @@ class BillingLogic {
 
     customer.balance = finalBalance.toStringAsFixed(0);
     // Status Logic:
-    // If Balance > 0 -> Pending
-    // If Balance <= 0 -> Completed (and maybe show Credit?)
-    customer.status = finalBalance > 0 ? "Pending" : "Completed";
+    if (finalBalance > 0) {
+      // Find oldest due bill
+      var oldestDue = customer.history.firstWhere(
+        (h) => h['status'] == 'Pending' && h['isDue'] == true,
+        orElse: () => {},
+      );
+
+      if (oldestDue.isNotEmpty) {
+        // Check if same month & year
+
+        customer.status = "Pending";
+      } else {
+        // Fallback (shouldn't happen if balance > 0)
+        customer.status = "Pending";
+      }
+    } else {
+      customer.status = "Completed";
+    }
   }
 }

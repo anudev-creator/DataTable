@@ -28,8 +28,10 @@ class AdminItem {
     'localName': localName,
     'iconCode': iconCode,
     'employeeId': employeeId,
-    'phoneNumber': phoneNumber,
-    'password': password,
+    // Prepend ' to force Google Sheets string format (preserves leading zeros)
+    'phoneNumber': phoneNumber != null ? "'$phoneNumber" : null,
+    // Prepend ' to force Google Sheets string format (preserves leading zeros)
+    'password': password != null ? "'$password" : null,
     'role': role,
   };
 

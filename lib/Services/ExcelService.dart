@@ -7,79 +7,121 @@ import 'package:file_picker/file_picker.dart';
 class ExcelService {
   /// Picks an Excel file and returns the path (or null if canceled)
   static Future<String?> pickExcelFile() async {
-    FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['xlsx', 'xls'],
-    );
-    return result?.files.single.path;
+    try {
+      FilePickerResult? result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['xlsx', 'xls'],
+      );
+
+      if (result == null) return null;
+      if (result.files.isEmpty) return null;
+
+      // Paranoid check for path
+      String? path = result.files.first.path;
+      if (path == null) {
+        print("ExcelService: Picked file path is null");
+        return null;
+      }
+      return path;
+    } catch (e, stack) {
+      print("ExcelService pickExcelFile Error: $e\n$stack");
+      return null;
+    }
   }
 
   /// Reads the headers (first row) from the first sheet
   static Future<List<String>> readHeaders(String path) async {
-    var bytes = File(path).readAsBytesSync();
-    var excel = Excel.decodeBytes(bytes);
+    try {
+      print("Reading headers from: $path");
+      var file = File(path);
+      if (!file.existsSync()) {
+        print("File does not exist");
+        return [];
+      }
 
-    if (excel.tables.isEmpty) return [];
+      var bytes = file.readAsBytesSync();
+      var excel = Excel.decodeBytes(bytes);
 
-    // Get first table
-    String table = excel.tables.keys.first;
-    var sheet = excel.tables[table];
+      if (excel.tables.isEmpty) {
+        print("Excel has no tables");
+        return [];
+      }
 
-    if (sheet == null || sheet.rows.isEmpty) return [];
+      // Get first table safe
+      var tableKey = excel.tables.keys.first;
+      var sheet = excel.tables[tableKey];
 
-    // headers are the first row
-    return sheet.rows.first.map((e) => e?.value?.toString() ?? "").toList();
+      if (sheet == null) return [];
+      if (sheet.rows.isEmpty) return [];
+
+      // Safe Header Reading with loop
+      List<String> headers = [];
+      var firstRow = sheet.rows.first;
+      for (var cell in firstRow) {
+        if (cell == null) {
+          headers.add("");
+        } else {
+          headers.add(cell.value?.toString() ?? "");
+        }
+      }
+      return headers;
+    } catch (e, stack) {
+      print("Error in readHeaders: $e\n$stack");
+      rethrow;
+    }
   }
 
   /// Reads all rows as a list of Maps keyed by header name
-  /// Returns a List of Maps: [{'Name': 'John', 'Phone': '123'}, ...]
   static Future<List<Map<String, String>>> readData(
     String path,
     Map<String, String> columnMapping,
   ) async {
-    var bytes = File(path).readAsBytesSync();
-    var excel = Excel.decodeBytes(bytes);
+    try {
+      var bytes = File(path).readAsBytesSync();
+      var excel = Excel.decodeBytes(bytes);
 
-    if (excel.tables.isEmpty) return [];
+      if (excel.tables.isEmpty) return [];
 
-    String table = excel.tables.keys.first;
-    var sheet = excel.tables[table];
+      String table = excel.tables.keys.first;
+      var sheet = excel.tables[table];
 
-    if (sheet == null || sheet.rows.isEmpty) return [];
+      if (sheet == null || sheet.rows.isEmpty) return [];
 
-    List<String> headers = sheet.rows.first
-        .map((e) => e?.value?.toString() ?? "")
-        .toList();
-
-    List<Map<String, String>> result = [];
-
-    // Valid App Keys: 'name', 'phone', 'address', 'balance'
-    // columnMapping maps 'AppKey' -> 'ExcelHeader'
-
-    // Skip first row (headers)
-    for (int i = 1; i < sheet.rows.length; i++) {
-      var row = sheet.rows[i];
-      Map<String, String> rowData = {};
-
-      bool hasData = false;
-
-      columnMapping.forEach((appKey, excelHeader) {
-        int headerIndex = headers.indexOf(excelHeader);
-        if (headerIndex != -1 && headerIndex < row.length) {
-          String val = row[headerIndex]?.value?.toString() ?? "";
-          rowData[appKey] = val;
-          if (val.isNotEmpty) hasData = true;
-        } else {
-          rowData[appKey] = "";
-        }
-      });
-
-      if (hasData) {
-        result.add(rowData);
+      // Safe Header Reading
+      List<String> headers = [];
+      for (var cell in sheet.rows.first) {
+        headers.add(cell?.value?.toString() ?? "");
       }
-    }
 
-    return result;
+      List<Map<String, String>> result = [];
+
+      // Skip first row (headers)
+      for (int i = 1; i < sheet.rows.length; i++) {
+        var row = sheet.rows[i];
+        Map<String, String> rowData = {};
+        bool hasData = false;
+
+        columnMapping.forEach((appKey, excelHeader) {
+          int headerIndex = headers.indexOf(excelHeader);
+          if (headerIndex != -1 && headerIndex < row.length) {
+            String val = row[headerIndex]?.value?.toString() ?? "";
+            rowData[appKey] = val;
+            if (val.isNotEmpty) hasData = true;
+          } else {
+            rowData[appKey] = "";
+          }
+        });
+
+        if (hasData) {
+          result.add(rowData);
+        }
+      }
+
+      return result;
+    } catch (e, stack) {
+      print("Error in readData: $e\n$stack");
+      rethrow;
+    }
   }
 
   /// Exports customers and their history to an Excel file
@@ -108,10 +150,10 @@ class ExcelService {
     sheetCust.appendRow([
       TextCellValue('ID'),
       TextCellValue('Name'),
-      TextCellValue('Mobile'),
+      TextCellValue('Phones'),
       TextCellValue('Address'),
+      TextCellValue('Location'), // New
       TextCellValue('Post No'),
-      TextCellValue('Work Phone'),
       TextCellValue('Mac Address'),
       TextCellValue('Signal'),
       TextCellValue('Balance'),
@@ -135,12 +177,12 @@ class ExcelService {
       sheetCust.appendRow([
         TextCellValue(c.id),
         TextCellValue(c.name),
-        TextCellValue(c.phone),
+        TextCellValue(c.phones.join(", ")), // Joined
         TextCellValue(c.address),
-        TextCellValue(c.extraDetails['Post No'] ?? ""),
-        TextCellValue(c.extraDetails['Work Phone'] ?? ""),
-        TextCellValue(c.extraDetails['Mac Address'] ?? ""),
-        TextCellValue(c.extraDetails['Signal'] ?? ""),
+        TextCellValue(c.location), // New
+        TextCellValue(c.postNo), // Field
+        TextCellValue(c.macAddress), // Field
+        TextCellValue(c.signal), // Field
         DoubleCellValue(double.tryParse(c.balance) ?? 0.0), // Clean number
         TextCellValue(c.status),
       ]);

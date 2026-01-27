@@ -15,11 +15,12 @@ class TableConfig {
   static const List<TableColumn> columns = [
     TableColumn(label: 'ID', key: 'id'),
     TableColumn(label: 'Name', key: 'name'),
-    TableColumn(label: 'Post No', key: 'Post No', isExtraDetail: true),
-    TableColumn(label: 'Mobile No', key: 'phone'),
-    TableColumn(label: 'Work Phone', key: 'Work Phone', isExtraDetail: true),
-    TableColumn(label: 'Mac Address', key: 'Mac Address', isExtraDetail: true),
-    TableColumn(label: 'Signal', key: 'Signal', isExtraDetail: true),
+    TableColumn(label: 'Phones', key: 'phone'),
+    TableColumn(label: 'Location', key: 'location'),
+    TableColumn(label: 'Address', key: 'address'),
+    TableColumn(label: 'Post No', key: 'postNo'),
+    TableColumn(label: 'Mac Address', key: 'macAddress'),
+    TableColumn(label: 'Signal', key: 'signal'),
     TableColumn(label: 'Balance', key: 'balance'),
     TableColumn(label: 'Status', key: 'status'),
   ];

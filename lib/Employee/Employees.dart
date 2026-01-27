@@ -168,6 +168,9 @@ class _EmployeesPageState extends State<EmployeesPage> {
                             prefixIcon: Icon(Icons.phone),
                           ),
                           keyboardType: TextInputType.phone,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
                           validator: (v) =>
                               v == null || v.isEmpty ? "Required" : null,
                         ),

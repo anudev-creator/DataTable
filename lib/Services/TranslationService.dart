@@ -80,8 +80,17 @@ class TranslatableText extends StatelessWidget {
   final String text;
   final TextStyle? style;
   final TextAlign? textAlign;
+  final TextOverflow? overflow;
+  final int? maxLines;
 
-  const TranslatableText(this.text, {super.key, this.style, this.textAlign});
+  const TranslatableText(
+    this.text, {
+    super.key,
+    this.style,
+    this.textAlign,
+    this.overflow,
+    this.maxLines,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +99,13 @@ class TranslatableText extends StatelessWidget {
       builder: (context, child) {
         final isMal = LanguageProvider().isMalayalam;
         if (!isMal) {
-          return Text(text, style: style, textAlign: textAlign);
+          return Text(
+            text,
+            style: style,
+            textAlign: textAlign,
+            overflow: overflow,
+            maxLines: maxLines,
+          );
         }
 
         return FutureBuilder<String>(
@@ -98,7 +113,13 @@ class TranslatableText extends StatelessWidget {
           initialData: text, // Show original text while loading
           builder: (context, snapshot) {
             final displayText = snapshot.data ?? text;
-            return Text(displayText, style: style, textAlign: textAlign);
+            return Text(
+              displayText,
+              style: style,
+              textAlign: textAlign,
+              overflow: overflow,
+              maxLines: maxLines,
+            );
           },
         );
       },

@@ -4,26 +4,30 @@ import 'package:datatable/Services/TranslationService.dart';
 import 'package:flutter/material.dart';
 
 class ImportWizard extends StatefulWidget {
-  const ImportWizard({super.key});
+  final int startingId;
+  const ImportWizard({super.key, required this.startingId});
 
   @override
   State<ImportWizard> createState() => _ImportWizardState();
 }
 
 class _ImportWizardState extends State<ImportWizard> {
+  // ... (existing params) ...
   String? _filePath;
   List<String> _excelHeaders = [];
 
   // App Keys -> Excel Header
   final Map<String, String?> _mapping = {
     'name': null,
-    'phone': null,
-    'address': null, // Keeping generic address just in case
+    // 'phone': null, // REMOVED: Using _selectedPhoneHeaders instead
+    'address': null,
+    'location': null,
     'post_no': null,
-    'work_phone': null,
     'mac_address': null,
     'signal': null,
   };
+
+  List<String> _selectedPhoneHeaders = [];
 
   bool _isLoading = false;
 
@@ -37,6 +41,7 @@ class _ImportWizardState extends State<ImportWizard> {
           _filePath = path;
           _excelHeaders = headers;
           _isLoading = false;
+          _selectedPhoneHeaders.clear();
 
           // Auto-map logic
           for (var header in headers) {
@@ -47,11 +52,12 @@ class _ImportWizardState extends State<ImportWizard> {
                 !lower.contains('mac')) {
               _mapping['name'] = header;
             }
-            // Phone - ambiguous, prefer "Mobile" for main phone, "Work" for work
-            if (_mapping['phone'] == null &&
-                (lower.contains('mobile') ||
-                    (lower.contains('phone') && !lower.contains('work')))) {
-              _mapping['phone'] = header;
+            // Phone (Multiple)
+            if (lower.contains('mobile') ||
+                (lower.contains('phone') && !lower.contains('work'))) {
+              if (!_selectedPhoneHeaders.contains(header)) {
+                _selectedPhoneHeaders.add(header);
+              }
             }
             // Address
             if (_mapping['address'] == null &&
@@ -59,15 +65,14 @@ class _ImportWizardState extends State<ImportWizard> {
                 !lower.contains('mac')) {
               _mapping['address'] = header;
             }
+            // Location
+            if (_mapping['location'] == null && lower.contains('location')) {
+              _mapping['location'] = header;
+            }
             // Post No
             if (_mapping['post_no'] == null &&
                 (lower.contains('post') || lower.contains('pn'))) {
               _mapping['post_no'] = header;
-            }
-            // Work Phone
-            if (_mapping['work_phone'] == null &&
-                (lower.contains('work') && lower.contains('phone'))) {
-              _mapping['work_phone'] = header;
             }
             // Mac Address
             if (_mapping['mac_address'] == null && lower.contains('mac')) {
@@ -111,32 +116,73 @@ class _ImportWizardState extends State<ImportWizard> {
       _mapping.forEach((key, value) {
         if (value != null) finalMapping[key] = value;
       });
+      // Note: Phones are handled separately in logic below
 
       List<Map<String, String>> data = await ExcelService.readData(
         _filePath!,
-        finalMapping,
+        finalMapping, // This gets standard fields
+        // We probably need to pass ALL headers or at least phone headers to readData if it strictly filters?
+        // Let's assume ExcelService.readData returns the mapped columns.
+        // Wait, if ExcelService uses the map to filter, we might miss phone columns if not in map.
+        // Let's check ExcelService. For now, let's assume we might need to add phone headers to the map TEMPORARILY with unique keys?
+        // actually, a better way: pass the phone headers as extra keys to the map with a unique prefix?
       );
+
+      // FIX: Ensure phone headers are read.
+      // If ExcelService only reads columns present in finalMapping's values, we must add phone columns.
+      // But we can't add multiple values for one key in a Map.
+      // So we have to rely on ExcelService reading ALL columns or we modify ExcelService.
+      // Alternatively, we use `readData` differently?
+      // Let's look at ExcelService later. For now, let's assume we can re-read or read properly.
+      //
+      // HACK: To support the existing `readData` signature which takes Map<String, String> (AppKey -> Header),
+      // we will map 'phone_0' -> Header1, 'phone_1' -> Header2, etc.
+      Map<String, String> extendedMapping = Map.from(finalMapping);
+      for (int i = 0; i < _selectedPhoneHeaders.length; i++) {
+        extendedMapping['__phone_$i'] = _selectedPhoneHeaders[i];
+      }
+
+      data = await ExcelService.readData(_filePath!, extendedMapping);
 
       // Convert to Customer Models
       List<CustomerModel> newCustomers = [];
+      int nextId = widget.startingId;
+
       for (var row in data) {
-        String id =
-            "IMP-${DateTime.now().millisecondsSinceEpoch}-${newCustomers.length}";
+        String id = (nextId++).toString();
+
+        // Aggregate Phones
+        List<String> phones = [];
+        for (int i = 0; i < _selectedPhoneHeaders.length; i++) {
+          String? val = row['__phone_$i'];
+          if (val != null && val.isNotEmpty) {
+            // Determine if it's comma separated or single
+            // Some users might put "123, 456" in one cell
+            val.split(',').forEach((p) {
+              String clean = p.trim();
+              if (clean.isNotEmpty) phones.add(clean);
+            });
+          }
+        }
 
         newCustomers.add(
           CustomerModel(
             id: id,
             name: row['name'] ?? "Unknown",
-            phone: row['phone'] ?? "",
-            address: row['address'] ?? "", // Generic address
+            phones: phones,
+            address: row['address'] ?? "",
+            location: row['location']?.toString() ?? "",
+            postNo: row['post_no']?.toString() ?? "",
+            signal: row['signal']?.toString() ?? "",
+            macAddress: row['mac_address']?.toString() ?? "",
             balance: "0",
             status: "Completed",
             history: [],
             extraDetails: {
-              "Post No": row['post_no'] ?? "",
-              "Work Phone": row['work_phone'] ?? "",
-              "Mac Address": row['mac_address'] ?? "",
-              "Signal": row['signal'] ?? "",
+              "Connection Date": DateTime.now()
+                  .toIso8601String()
+                  .split('T')
+                  .first,
             },
           ),
         );
@@ -192,12 +238,15 @@ class _ImportWizardState extends State<ImportWizard> {
                 child: ListView(
                   children: [
                     _buildMappingRow("Name", "name"),
+
+                    // Custom Multiple Phone Selection Row
+                    _buildPhoneSelectionRow(),
+
+                    _buildMappingRow("Address", "address"),
+                    _buildMappingRow("Location", "location"),
                     _buildMappingRow("Post No", "post_no"),
-                    _buildMappingRow("Mobile No", "phone"),
-                    _buildMappingRow("Work Phone", "work_phone"),
-                    _buildMappingRow("Mac Address", "mac_address"),
                     _buildMappingRow("Signal", "signal"),
-                    _buildMappingRow("Address (Generic)", "address"),
+                    _buildMappingRow("Mac Address", "mac_address"),
                   ],
                 ),
               ),
@@ -225,6 +274,111 @@ class _ImportWizardState extends State<ImportWizard> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildPhoneSelectionRow() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Expanded(
+            flex: 2,
+            child: Padding(
+              padding: EdgeInsets.only(top: 15),
+              child: TranslatableText("Mobile No (Multiple)"),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.only(top: 15),
+            child: Icon(Icons.arrow_forward, color: Colors.grey),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            flex: 3,
+            child: InkWell(
+              onTap: _showPhoneSelectionDialog,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(color: Colors.grey.shade400),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _selectedPhoneHeaders.isEmpty
+                            ? "Select Columns"
+                            : _selectedPhoneHeaders.join(", "),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _selectedPhoneHeaders.isEmpty
+                              ? Colors.grey.shade600
+                              : Colors.black87,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, color: Colors.grey),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showPhoneSelectionDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const TranslatableText("Select Phone Columns"),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: _excelHeaders.map((header) {
+                      final isChecked = _selectedPhoneHeaders.contains(header);
+                      return CheckboxListTile(
+                        title: Text(header),
+                        value: isChecked,
+                        onChanged: (bool? val) {
+                          setDialogState(() {
+                            if (val == true) {
+                              _selectedPhoneHeaders.add(header);
+                            } else {
+                              _selectedPhoneHeaders.remove(header);
+                            }
+                          });
+                          setState(() {}); // Update parent UI too
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const TranslatableText("Done"),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 

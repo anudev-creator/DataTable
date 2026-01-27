@@ -4,15 +4,19 @@ import 'package:datatable/Data/TableslistData.dart';
 import 'package:datatable/Profile/profile.dart';
 import 'package:datatable/Services/BillingLogic.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:datatable/Services/TranslationService.dart';
 import 'package:datatable/Services/LanguageProvider.dart';
 import 'package:datatable/Data/TableConfig.dart';
 import 'package:datatable/Employee/Employees.dart';
 import 'package:datatable/Import/ImportWizard.dart';
 import 'package:datatable/Services/ExcelService.dart';
+import 'package:datatable/Services/PdfService.dart';
 import 'package:datatable/Services/ApiService.dart';
 import 'package:datatable/Services/FileStorageService.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:datatable/main.dart';
 
 const Color primaryBlue = Color(0xFF3F51B5);
 
@@ -34,7 +38,9 @@ class _TableDetailPageState extends State<TableDetailPage>
   String _searchQuery = "";
   String _searchColumnKey = "name";
   String _statusFilter = "All";
+  String? _locationFilter; // Null = All
   String _pendingDurationFilter = "All"; // New Filter State
+  String _unpaidCountFilter = ""; // New Filter State
 
   bool? _sortBalanceHighToLow;
 
@@ -84,7 +90,7 @@ class _TableDetailPageState extends State<TableDetailPage>
 
   Future<void> _loadVisibleColumns() async {
     String? data = await FileStorageService.read(
-      "${widget.table.id}_visible_columns",
+      "${widget.table.id}_visible_columns_v2",
     );
     if (data != null && data.isNotEmpty) {
       try {
@@ -146,10 +152,10 @@ class _TableDetailPageState extends State<TableDetailPage>
 
   void _addCustomer({
     required String name,
-    required String phone,
+    required List<String> phones,
     required String address,
+    required String location,
     required String postNo,
-    required String workPhone,
     required String macAddress,
     required String signal,
   }) {
@@ -158,16 +164,14 @@ class _TableDetailPageState extends State<TableDetailPage>
         id: _generateNextId(),
         name: name,
         balance: "0",
-        phone: phone,
+        phones: phones,
         address: address,
+        location: location,
+        postNo: postNo,
+        signal: signal,
+        macAddress: macAddress,
         status: "Completed",
-        extraDetails: {
-          "Connection Date": "2025-12-26",
-          "Post No": postNo,
-          "Work Phone": workPhone,
-          "Mac Address": macAddress,
-          "Signal": signal,
-        },
+        extraDetails: {"Connection Date": "2025-12-26"},
       );
       _customers.add(newCustomer);
       ApiService.saveCustomer(newCustomer, isNew: true).catchError((e) {
@@ -335,10 +339,10 @@ class _TableDetailPageState extends State<TableDetailPage>
   void _showAddModal() {
     // Controllers
     final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController(); // Comma separated for now
     final addressCtrl = TextEditingController();
+    final locationCtrl = TextEditingController();
     final postCtrl = TextEditingController();
-    final workPhoneCtrl = TextEditingController();
     final macCtrl = TextEditingController();
     final signalCtrl = TextEditingController();
 
@@ -356,20 +360,62 @@ class _TableDetailPageState extends State<TableDetailPage>
               ),
               TextField(
                 controller: phoneCtrl,
-                decoration: const InputDecoration(labelText: "Phone"),
+                decoration: const InputDecoration(
+                  labelText: "Phones (comma separated)",
+                ),
                 keyboardType: TextInputType.phone,
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9,]')),
+                ],
               ),
               TextField(
                 controller: addressCtrl,
                 decoration: const InputDecoration(labelText: "Address"),
               ),
+              Autocomplete<String>(
+                optionsBuilder: (TextEditingValue textEditingValue) {
+                  if (textEditingValue.text == '') {
+                    return const Iterable<String>.empty();
+                  }
+                  // Extract unique locations from _customers
+                  final existingLocations = _customers
+                      .map((c) => c.location)
+                      .where((l) => l.isNotEmpty)
+                      .toSet()
+                      .toList();
+                  return existingLocations.where((option) {
+                    return option.toLowerCase().contains(
+                      textEditingValue.text.toLowerCase(),
+                    );
+                  });
+                },
+                onSelected: (String selection) {
+                  locationCtrl.text = selection;
+                  debugPrint('You just selected $selection');
+                },
+                fieldViewBuilder:
+                    (
+                      BuildContext context,
+                      TextEditingController fieldTextEditingController,
+                      FocusNode fieldFocusNode,
+                      VoidCallback onFieldSubmitted,
+                    ) {
+                      // Sync external controller with internal one if needed,
+                      // but simpler to just use the internal one's listener to update ours.
+                      // Actually, let's just use the internal one for display and update ours on change.
+                      return TextField(
+                        controller: fieldTextEditingController,
+                        focusNode: fieldFocusNode,
+                        decoration: const InputDecoration(
+                          labelText: "Location",
+                        ),
+                        onChanged: (val) => locationCtrl.text = val,
+                      );
+                    },
+              ),
               TextField(
                 controller: postCtrl,
                 decoration: const InputDecoration(labelText: "Post No"),
-              ),
-              TextField(
-                controller: workPhoneCtrl,
-                decoration: const InputDecoration(labelText: "Work Phone"),
               ),
               TextField(
                 controller: macCtrl,
@@ -392,10 +438,10 @@ class _TableDetailPageState extends State<TableDetailPage>
               if (nameCtrl.text.isEmpty || phoneCtrl.text.isEmpty) return;
               _addCustomer(
                 name: nameCtrl.text,
-                phone: phoneCtrl.text,
+                phones: phoneCtrl.text.split(',').map((e) => e.trim()).toList(),
                 address: addressCtrl.text,
+                location: locationCtrl.text,
                 postNo: postCtrl.text,
-                workPhone: workPhoneCtrl.text,
                 macAddress: macCtrl.text,
                 signal: signalCtrl.text,
               );
@@ -409,9 +455,13 @@ class _TableDetailPageState extends State<TableDetailPage>
   }
 
   Future<void> _handleImport() async {
+    // Calculate next ID
+    String nextIdStr = _generateNextId();
+    int nextId = int.tryParse(nextIdStr) ?? 1001;
+
     final newCustomers = await Navigator.push<List<CustomerModel>>(
       context,
-      MaterialPageRoute(builder: (_) => const ImportWizard()),
+      MaterialPageRoute(builder: (_) => ImportWizard(startingId: nextId)),
     );
     if (newCustomers != null && newCustomers.isNotEmpty) {
       setState(() => _isLoading = true);
@@ -434,13 +484,69 @@ class _TableDetailPageState extends State<TableDetailPage>
     }
   }
 
+  Future<void> _handleLogout() async {
+    bool confirm =
+        await showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const TranslatableText("Logout?"),
+            content: const TranslatableText("Are you sure you want to logout?"),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const TranslatableText("Cancel"),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const TranslatableText("Logout"),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+
+    if (confirm && mounted) {
+      // Clear specific login keys or all?
+      // Plan says "Clear credentials", so let's delete keys.
+      // Or deleteAll as in dev mode? Safer to just delete credentials.
+      const storage = FlutterSecureStorage();
+      await storage.delete(key: 'login_phone');
+      await storage.delete(key: 'login_pass');
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const IDEntryPage()),
+      );
+    }
+  }
+
   Future<void> _handleExport() async {
     setState(() => _isLoading = true);
     try {
-      String? path = await ExcelService.exportCustomers(_customers);
+      if (_filteredCustomers.isEmpty) {
+        _showSnack("List is empty, nothing to export.");
+        return;
+      }
+      // Uses _filteredCustomers so it respects all active filters/sorts
+      String? path = await ExcelService.exportCustomers(_filteredCustomers);
       if (path != null) _showSnack("Exported to $path");
     } catch (e) {
       _showSnack("Export Error: $e");
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handlePrintList() async {
+    setState(() => _isLoading = true);
+    try {
+      if (_filteredCustomers.isEmpty) {
+        _showSnack("List is empty, nothing to print.");
+        return;
+      }
+      await PdfService.generateCustomerList(_filteredCustomers);
+    } catch (e) {
+      _showSnack("Print Error: $e");
     } finally {
       setState(() => _isLoading = false);
     }
@@ -450,7 +556,9 @@ class _TableDetailPageState extends State<TableDetailPage>
     List<CustomerModel> result = List.from(_customers);
 
     // 1. Status Filter
-    if (_statusFilter != "All") {
+    if (_statusFilter == "Pending") {
+      result = result.where((c) => c.status == "Pending").toList();
+    } else if (_statusFilter != "All") {
       result = result.where((c) => c.status == _statusFilter).toList();
     }
 
@@ -460,6 +568,9 @@ class _TableDetailPageState extends State<TableDetailPage>
       int minDays = 0;
 
       switch (_pendingDurationFilter) {
+        case "Current Month":
+          minDays = 0;
+          break;
         case "1 Month+":
           minDays = 30;
           break;
@@ -503,7 +614,26 @@ class _TableDetailPageState extends State<TableDetailPage>
       }).toList();
     }
 
-    // 3. Search
+    // 2.5 Unpaid Month Count Filter (New)
+    if (_unpaidCountFilter.isNotEmpty) {
+      int? minCount = int.tryParse(_unpaidCountFilter);
+      if (minCount != null && minCount > 0) {
+        result = result.where((c) {
+          // Count items that are 'Pending' and 'isDue' = true
+          int count = c.history
+              .where((h) => h['status'] == 'Pending' && h['isDue'] == true)
+              .length;
+          return count >= minCount;
+        }).toList();
+      }
+    }
+
+    // 3. Location Filter
+    if (_locationFilter != null && _locationFilter != "All") {
+      result = result.where((c) => c.location == _locationFilter).toList();
+    }
+
+    // 4. Search
     if (_searchQuery.isNotEmpty) {
       final query = _searchQuery.toLowerCase();
       result = result.where((c) {
@@ -516,7 +646,22 @@ class _TableDetailPageState extends State<TableDetailPage>
             value = c.name;
             break;
           case 'phone':
-            value = c.phone;
+            value = c.phones.join(" ");
+            break;
+          case 'address':
+            value = c.address;
+            break;
+          case 'location':
+            value = c.location;
+            break;
+          case 'postNo':
+            value = c.postNo;
+            break;
+          case 'macAddress':
+            value = c.macAddress;
+            break;
+          case 'signal':
+            value = c.signal;
             break;
           case 'balance':
             value = c.balance;
@@ -613,6 +758,7 @@ class _TableDetailPageState extends State<TableDetailPage>
           ),
         ],
       ),
+      drawer: _buildDrawer(),
       floatingActionButton: widget.table.role == 'admin'
           ? ScaleTransition(
               scale: _fadeAnim,
@@ -634,6 +780,99 @@ class _TableDetailPageState extends State<TableDetailPage>
     );
   }
 
+  Widget _buildDrawer() {
+    return Drawer(
+      child: Column(
+        children: [
+          UserAccountsDrawerHeader(
+            decoration: const BoxDecoration(color: Color(0xFF3F51B5)),
+            accountName: Text(widget.table.englishName),
+            accountEmail: Text("ID: ${widget.table.id}"),
+            currentAccountPicture: const CircleAvatar(
+              backgroundColor: Colors.white,
+              child: Icon(Icons.admin_panel_settings, color: Color(0xFF3F51B5)),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.language),
+            title: const Text("Language"),
+            trailing: AnimatedBuilder(
+              animation: LanguageProvider(),
+              builder: (context, _) => Switch(
+                value: LanguageProvider().isMalayalam,
+                onChanged: (_) => LanguageProvider().toggleLanguage(),
+                activeColor: const Color(0xFF3F51B5),
+              ),
+            ),
+          ),
+          const Divider(),
+          if (widget.table.role == 'admin') ...[
+            ListTile(
+              leading: const Icon(Icons.people),
+              title: const TranslatableText("Manage Employees"),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const EmployeesPage()),
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.upload_file),
+              title: const TranslatableText("Import Excel"),
+              onTap: () {
+                Navigator.pop(context);
+                _handleImport();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.download),
+              title: const TranslatableText("Export Excel"),
+              onTap: () {
+                Navigator.pop(context);
+                _handleExport();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.print),
+              title: const TranslatableText("Print List (PDF)"),
+              onTap: () {
+                Navigator.pop(context);
+                _handlePrintList();
+              },
+            ),
+            const Divider(),
+          ],
+          ListTile(
+            leading: const Icon(Icons.refresh),
+            title: const TranslatableText("Refresh Data"),
+            onTap: () async {
+              Navigator.pop(context);
+              setState(() => _isLoading = true);
+              await _loadData();
+              _showSnack("Data Refreshed");
+            },
+          ),
+          const Spacer(),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.logout, color: Colors.red),
+            title: const TranslatableText(
+              "Logout",
+              style: TextStyle(color: Colors.red),
+            ),
+            onTap: () {
+              Navigator.pop(context);
+              _handleLogout();
+            },
+          ),
+          const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCustomAppBar() {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -644,6 +883,13 @@ class _TableDetailPageState extends State<TableDetailPage>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
+              // Menu Button (Opens Drawer)
+              IconButton(
+                icon: const Icon(Icons.menu, color: Colors.white),
+                onPressed: () => Scaffold.of(context).openDrawer(),
+              ),
+              const SizedBox(width: 10),
+
               // Title Section
               Expanded(
                 child: Column(
@@ -672,147 +918,24 @@ class _TableDetailPageState extends State<TableDetailPage>
                 ),
               ),
 
-              // Actions Section
-              Row(
-                children: [
-                  // Language Switch (Simplified on Mobile)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: AnimatedBuilder(
-                      animation: LanguageProvider(),
-                      builder: (context, _) => Row(
-                        children: [
-                          if (!isMobile) ...[
-                            Text(
-                              LanguageProvider().isMalayalam ? "MAL" : "ENG",
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          SizedBox(
-                            height: 24,
-                            width: 40,
-                            child: Switch(
-                              value: LanguageProvider().isMalayalam,
-                              onChanged: (_) =>
-                                  LanguageProvider().toggleLanguage(),
-                              activeColor: Colors.white,
-                              activeTrackColor: Colors.white30,
-                              inactiveThumbColor: Colors.white,
-                              inactiveTrackColor: Colors.white10,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-
-                  // Actions
-                  if (widget.table.role == 'admin') ...[
-                    // On Mobile: Only show checkboxes if selection mode is active, or if adequate space?
-                    // We'll keep delete/check visible as they are context-specific interactions
+              // Actions (Only Selection Mode remains in AppBar)
+              if (widget.table.role == 'admin')
+                Row(
+                  children: [
                     if (_isSelectionMode)
                       _appBarIcon(
                         Icons.delete,
                         "Delete Selected",
                         _initiateBulkDelete,
                       ),
+
                     _appBarIcon(
                       _isSelectionMode ? Icons.close : Icons.check_box_outlined,
                       _isSelectionMode ? "Cancel Selection" : "Select Rows",
                       _toggleSelectionMode,
                     ),
                   ],
-
-                  _appBarIcon(Icons.refresh, "Refresh Data", () async {
-                    setState(() => _isLoading = true);
-                    await _loadData();
-                    _showSnack("Data Refreshed");
-                  }),
-
-                  // Group Secondary Actions on Mobile
-                  if (widget.table.role == 'admin') ...[
-                    if (isMobile)
-                      PopupMenuButton<String>(
-                        icon: const Icon(Icons.more_vert, color: Colors.white),
-                        onSelected: (val) {
-                          if (val == 'import') _handleImport();
-                          if (val == 'export') _handleExport();
-                          if (val == 'employees') {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const EmployeesPage(),
-                              ),
-                            );
-                          }
-                        },
-                        itemBuilder: (context) => [
-                          const PopupMenuItem(
-                            value: 'import',
-                            child: ListTile(
-                              leading: Icon(Icons.upload_file),
-                              title: Text("Import"),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'export',
-                            child: ListTile(
-                              leading: Icon(Icons.download),
-                              title: Text("Export"),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'employees',
-                            child: ListTile(
-                              leading: Icon(Icons.people),
-                              title: Text("Employees"),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                          ),
-                        ],
-                      )
-                    else ...[
-                      _appBarIcon(
-                        Icons.upload_file,
-                        "Import Excel",
-                        _handleImport,
-                      ),
-                      _appBarIcon(
-                        Icons.download,
-                        "Export Excel",
-                        _handleExport,
-                      ),
-                      _appBarIcon(
-                        Icons.people,
-                        "Manage Employees",
-                        () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const EmployeesPage(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ],
-              ),
+                ),
             ],
           ),
         );
@@ -847,7 +970,7 @@ class _TableDetailPageState extends State<TableDetailPage>
           constraints: const BoxConstraints(maxWidth: 900),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final bool isMobile = constraints.maxWidth < 600;
+              final bool isMobile = constraints.maxWidth < 1100;
 
               return Container(
                 height: 60,
@@ -865,24 +988,33 @@ class _TableDetailPageState extends State<TableDetailPage>
                 padding: const EdgeInsets.only(left: 16, right: 8),
                 child: Row(
                   children: [
-                    // Dropdown
+                    const SizedBox(width: 16),
+                    // Main Search Icon
+                    const Icon(Icons.search, color: Colors.grey),
+                    const SizedBox(width: 8),
+
+                    // Column Dropdown
                     DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
                         value: _searchColumnKey,
                         icon: const Icon(
                           Icons.keyboard_arrow_down,
                           color: Color(0xFF3F51B5),
+                          size: 18,
                         ),
                         style: const TextStyle(
-                          fontWeight: FontWeight.bold,
+                          fontWeight: FontWeight.w600,
                           color: Color(0xFF3F51B5),
-                          fontSize: 13,
+                          fontSize: 14,
                         ),
                         items: searchColumns
                             .map(
                               (col) => DropdownMenuItem(
                                 value: col.key,
-                                child: TranslatableText(col.label),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: TranslatableText(col.label),
+                                ),
                               ),
                             )
                             .toList(),
@@ -890,23 +1022,31 @@ class _TableDetailPageState extends State<TableDetailPage>
                             setState(() => _searchColumnKey = val!),
                       ),
                     ),
+
+                    // Divider
                     Container(
                       width: 1,
-                      height: 30,
+                      height: 24,
                       color: Colors.grey.shade300,
-                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
                     ),
 
                     // Text Field
                     Expanded(
                       child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: "Search...",
+                        decoration: InputDecoration(
+                          hintText: "Search by ${_searchColumnKey}...",
+                          hintStyle: TextStyle(
+                            color: Colors.grey.shade400,
+                            fontSize: 14,
+                          ),
                           border: InputBorder.none,
-                          prefixIcon: Icon(Icons.search, color: Colors.grey),
-                          contentPadding: EdgeInsets.symmetric(vertical: 15),
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 12,
+                          ),
                           isDense: true,
                         ),
+                        style: const TextStyle(fontSize: 14),
                         onChanged: (val) => setState(() => _searchQuery = val),
                       ),
                     ),
@@ -914,23 +1054,52 @@ class _TableDetailPageState extends State<TableDetailPage>
                     // Filter/Sort Controls
                     if (isMobile)
                       // Mobile: Show Filter Icon
-                      IconButton(
-                        icon: const Icon(Icons.tune, color: Color(0xFF3F51B5)),
-                        onPressed: _showFilterSheet,
-                        tooltip: "Filter & Sort",
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: IconButton(
+                          icon: const Icon(
+                            Icons.tune,
+                            color: Color(0xFF3F51B5),
+                          ),
+                          onPressed: _showFilterSheet,
+                          tooltip: "Filter & Sort",
+                        ),
                       )
                     else
-                      // Desktop: Show Inline Controls
+                      // Desktop: Show Inline Controls with better spacing
                       Row(
                         children: [
+                          Container(
+                            height: 30,
+                            width: 1,
+                            color: Colors.grey.shade300,
+                            margin: const EdgeInsets.symmetric(horizontal: 16),
+                          ),
                           _buildSortButton(),
-                          _buildDurationFilter(),
-                          _statusChip("All", Colors.blue),
-                          const SizedBox(width: 4),
-                          _statusChip("Pending", Colors.red),
-                          const SizedBox(width: 4),
-                          _statusChip("Completed", Colors.green),
                           const SizedBox(width: 8),
+                          _buildLocationFilter(),
+                          const SizedBox(width: 8),
+                          _buildUnpaidCountInput(),
+                          const SizedBox(width: 8),
+                          _buildDurationFilter(),
+                          const SizedBox(width: 16),
+                          // Status Chips Group
+                          Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Row(
+                              children: [
+                                _statusChip("All", Colors.blue),
+                                const SizedBox(width: 4),
+                                _statusChip("Pending", Colors.red),
+                                const SizedBox(width: 4),
+                                _statusChip("Completed", Colors.green),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
                   ],
@@ -959,6 +1128,7 @@ class _TableDetailPageState extends State<TableDetailPage>
           style: const TextStyle(fontSize: 12, color: Colors.black),
           items: [
             "All",
+            "Current Month", // New option
             "1 Month+",
             "2 Months+",
             "3 Months+",
@@ -967,6 +1137,78 @@ class _TableDetailPageState extends State<TableDetailPage>
             "2 Years+",
           ].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
           onChanged: (val) => setState(() => _pendingDurationFilter = val!),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnpaidCountInput() {
+    return Container(
+      width: 60,
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: TextField(
+        controller: TextEditingController(text: _unpaidCountFilter),
+        keyboardType: TextInputType.number,
+        decoration: const InputDecoration(
+          hintText: "Count",
+          hintStyle: TextStyle(fontSize: 12),
+          border: InputBorder.none,
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(vertical: 8),
+        ),
+        style: const TextStyle(fontSize: 12),
+        onChanged: (val) {
+          setState(() {
+            _unpaidCountFilter = val;
+          });
+        },
+      ),
+    );
+  }
+
+  Widget _buildLocationFilter() {
+    // Extract unique locations and Add "All" option
+    final locations = [
+      "All",
+      ..._customers
+          .map((c) => c.location)
+          .where((l) => l.isNotEmpty)
+          .toSet()
+          .toList(),
+    ];
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _locationFilter ?? "All",
+          isDense: true,
+          hint: const Text("Location"),
+          style: const TextStyle(fontSize: 12, color: Colors.black),
+          items: locations
+              .map(
+                (loc) => DropdownMenuItem(
+                  value: loc,
+                  child: Text(
+                    loc.length > 15 ? "${loc.substring(0, 15)}..." : loc,
+                  ),
+                ),
+              )
+              .toList(),
+          onChanged: (val) =>
+              setState(() => _locationFilter = (val == "All" ? null : val)),
         ),
       ),
     );
@@ -999,166 +1241,206 @@ class _TableDetailPageState extends State<TableDetailPage>
   void _showFilterSheet() {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true, // Allow it to take more height if needed
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
-            // Use main setState to update parent, but we might need to reflect changes here
-            // Actually, since we update parent variables, calling main setState is enough if we rebuild sheet?
-            // Or just use main setState.
             return Container(
               padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    "Sort & Filter",
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF3F51B5),
+              height: MediaQuery.of(context).size.height * 0.8, // Taller sheet
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Sort & Filter",
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF3F51B5),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 20),
+                    const SizedBox(height: 20),
 
-                  // Duration Filter
-                  const Text(
-                    "Pending Duration",
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: Colors.grey,
+                    // Location Filter
+                    const Text(
+                      "Location",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children:
-                        [
-                          "All",
-                          "1 Month+",
-                          "2 Months+",
-                          "6 Months+",
-                          "1 Year+",
-                        ].map((e) {
-                          final isSelected = _pendingDurationFilter == e;
-                          return ChoiceChip(
-                            label: Text(e),
-                            selected: isSelected,
-                            onSelected: (val) {
-                              // Update parent state
-                              setState(() => _pendingDurationFilter = e);
-                              // Update sheet state
-                              setSheetState(() {});
-                            },
-                          );
-                        }).toList(),
-                  ),
-                  const SizedBox(height: 20),
+                    const SizedBox(height: 8),
+                    Wrap(children: [_buildLocationFilter()]),
+                    const SizedBox(height: 20),
 
-                  // Sort
-                  const Text(
-                    "Sort via Balance",
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: Colors.grey,
+                    // Unpaid Count Filter
+                    const Text(
+                      "Min Unpaid Months",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                      ),
                     ),
-                  ),
-                  Row(
-                    children: [
-                      ActionChip(
-                        avatar: Icon(
-                          Icons.sort,
-                          color: _sortBalanceHighToLow == null
-                              ? Colors.white
-                              : Colors.blue.shade900,
-                        ),
-                        label: const Text("Default"),
-                        backgroundColor: _sortBalanceHighToLow == null
-                            ? Colors.blue
-                            : Colors.grey.shade200,
-                        labelStyle: TextStyle(
-                          color: _sortBalanceHighToLow == null
-                              ? Colors.white
-                              : Colors.black,
-                        ),
-                        onPressed: () {
-                          setState(() => _sortBalanceHighToLow = null);
-                          setSheetState(() {});
-                        },
+                    const SizedBox(height: 8),
+                    TextField(
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: "Enter number (e.g., 2)",
+                        border: OutlineInputBorder(),
+                        isDense: true,
                       ),
-                      const SizedBox(width: 10),
-                      ActionChip(
-                        avatar: const Icon(Icons.arrow_downward, size: 16),
-                        label: const Text("High to Low"),
-                        backgroundColor: _sortBalanceHighToLow == true
-                            ? Colors.blue
-                            : Colors.grey.shade200,
-                        labelStyle: TextStyle(
-                          color: _sortBalanceHighToLow == true
-                              ? Colors.white
-                              : Colors.black,
-                        ),
-                        onPressed: () {
-                          setState(() => _sortBalanceHighToLow = true);
-                          setSheetState(() {});
-                        },
+                      onChanged: (val) {
+                        setState(() => _unpaidCountFilter = val);
+                        setSheetState(() {});
+                      },
+                      controller: TextEditingController(
+                        text: _unpaidCountFilter,
                       ),
-                      const SizedBox(width: 10),
-                      ActionChip(
-                        avatar: const Icon(Icons.arrow_upward, size: 16),
-                        label: const Text("Low to High"),
-                        backgroundColor: _sortBalanceHighToLow == false
-                            ? Colors.blue
-                            : Colors.grey.shade200,
-                        labelStyle: TextStyle(
-                          color: _sortBalanceHighToLow == false
-                              ? Colors.white
-                              : Colors.black,
-                        ),
-                        onPressed: () {
-                          setState(() => _sortBalanceHighToLow = false);
-                          setSheetState(() {});
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
+                    ),
+                    const SizedBox(height: 20),
 
-                  // Filter
-                  const Text(
-                    "Filter Status",
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: Colors.grey,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    children: [
-                      _filterChipOption("All", setSheetState),
-                      _filterChipOption("Pending", setSheetState),
-                      _filterChipOption("Completed", setSheetState),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.pop(context),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF3F51B5),
-                      ),
-                      child: const Text(
-                        "Done",
-                        style: TextStyle(color: Colors.white),
+                    // Duration Filter
+                    const Text(
+                      "Pending Duration",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children:
+                          [
+                            "All",
+                            "1 Month+",
+                            "2 Months+",
+                            "6 Months+",
+                            "1 Year+",
+                          ].map((e) {
+                            final isSelected = _pendingDurationFilter == e;
+                            return ChoiceChip(
+                              label: Text(e),
+                              selected: isSelected,
+                              onSelected: (val) {
+                                // Update parent state
+                                setState(() => _pendingDurationFilter = e);
+                                // Update sheet state
+                                setSheetState(() {});
+                              },
+                            );
+                          }).toList(),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Sort
+                    const Text(
+                      "Sort via Balance",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        ActionChip(
+                          avatar: Icon(
+                            Icons.sort,
+                            color: _sortBalanceHighToLow == null
+                                ? Colors.white
+                                : Colors.blue.shade900,
+                          ),
+                          label: const Text("Default"),
+                          backgroundColor: _sortBalanceHighToLow == null
+                              ? Colors.blue
+                              : Colors.grey.shade200,
+                          labelStyle: TextStyle(
+                            color: _sortBalanceHighToLow == null
+                                ? Colors.white
+                                : Colors.black,
+                          ),
+                          onPressed: () {
+                            setState(() => _sortBalanceHighToLow = null);
+                            setSheetState(() {});
+                          },
+                        ),
+                        ActionChip(
+                          avatar: const Icon(Icons.arrow_downward, size: 16),
+                          label: const Text("High to Low"),
+                          backgroundColor: _sortBalanceHighToLow == true
+                              ? Colors.blue
+                              : Colors.grey.shade200,
+                          labelStyle: TextStyle(
+                            color: _sortBalanceHighToLow == true
+                                ? Colors.white
+                                : Colors.black,
+                          ),
+                          onPressed: () {
+                            setState(() => _sortBalanceHighToLow = true);
+                            setSheetState(() {});
+                          },
+                        ),
+                        ActionChip(
+                          avatar: const Icon(Icons.arrow_upward, size: 16),
+                          label: const Text("Low to High"),
+                          backgroundColor: _sortBalanceHighToLow == false
+                              ? Colors.blue
+                              : Colors.grey.shade200,
+                          labelStyle: TextStyle(
+                            color: _sortBalanceHighToLow == false
+                                ? Colors.white
+                                : Colors.black,
+                          ),
+                          onPressed: () {
+                            setState(() => _sortBalanceHighToLow = false);
+                            setSheetState(() {});
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Filter Status
+                    const Text(
+                      "Filter Status",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      children: [
+                        _filterChipOption("All", setSheetState),
+                        _filterChipOption("Pending", setSheetState),
+                        _filterChipOption("Completed", setSheetState),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: () => Navigator.pop(context),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF3F51B5),
+                        ),
+                        child: const Text(
+                          "Done",
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             );
           },
@@ -1211,6 +1493,18 @@ class _TableDetailPageState extends State<TableDetailPage>
     if (!_columnsLoaded)
       return const Center(child: CircularProgressIndicator());
 
+    // Responsive Layout Check
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 800) {
+          return _buildMobileList();
+        }
+        return _buildDesktopTable();
+      },
+    );
+  }
+
+  Widget _buildDesktopTable() {
     final visibleColumns = TableConfig.columns
         .where((col) => _visibleColumnKeys.contains(col.key))
         .toList();
@@ -1244,7 +1538,7 @@ class _TableDetailPageState extends State<TableDetailPage>
                 Set<MaterialState> states,
               ) {
                 if (cust.status == "Pending") {
-                  return Colors.red.withOpacity(0.1);
+                  return Colors.red.withOpacity(0.2);
                 } else if (cust.status == "Completed") {
                   return Colors.green.withOpacity(0.1);
                 }
@@ -1302,7 +1596,22 @@ class _TableDetailPageState extends State<TableDetailPage>
                         value = cust.name;
                         break;
                       case 'phone':
-                        value = cust.phone;
+                        value = cust.primaryPhone;
+                        break;
+                      case 'address':
+                        value = cust.address;
+                        break;
+                      case 'location':
+                        value = cust.location;
+                        break;
+                      case 'postNo':
+                        value = cust.postNo;
+                        break;
+                      case 'macAddress':
+                        value = cust.macAddress;
+                        break;
+                      case 'signal':
+                        value = cust.signal;
                         break;
                       case 'balance':
                         value = "₹${cust.balance}";
@@ -1311,7 +1620,7 @@ class _TableDetailPageState extends State<TableDetailPage>
                         value = cust.status;
                         break;
                       default:
-                        value = "-";
+                        value = cust.extraDetails[col.key]?.toString() ?? "";
                     }
                   }
 
@@ -1332,7 +1641,7 @@ class _TableDetailPageState extends State<TableDetailPage>
                       TranslatableText(
                         value,
                         style: TextStyle(
-                          color: cust.status == "Pending"
+                          color: (cust.status == "Pending")
                               ? Colors.red
                               : Colors.green,
                           fontWeight: FontWeight.bold,
@@ -1340,7 +1649,15 @@ class _TableDetailPageState extends State<TableDetailPage>
                       ),
                     );
                   }
-                  return DataCell(TranslatableText(value));
+                  return DataCell(
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 200),
+                      child: TranslatableText(
+                        value,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  );
                 }),
                 const DataCell(Icon(Icons.chevron_right, color: Colors.grey)),
               ],
@@ -1348,6 +1665,157 @@ class _TableDetailPageState extends State<TableDetailPage>
           }).toList(),
         ),
       ),
+    );
+  }
+
+  Widget _buildMobileList() {
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 80),
+      itemCount: _filteredCustomers.length,
+      itemBuilder: (context, index) {
+        final cust = _filteredCustomers[index];
+        final isSelected = _selectedIds.contains(cust.id);
+
+        Color cardColor = Colors.white;
+        if (cust.status == "Pending") {
+          cardColor = Colors.red.shade50;
+        }
+
+        return Card(
+          elevation: 2,
+          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(15),
+            side: isSelected
+                ? const BorderSide(color: Color(0xFF3F51B5), width: 2)
+                : BorderSide.none,
+          ),
+          color: cardColor,
+          child: InkWell(
+            onTap: () async {
+              if (_isSelectionMode) {
+                setState(() {
+                  if (isSelected)
+                    _selectedIds.remove(cust.id);
+                  else
+                    _selectedIds.add(cust.id);
+                });
+              } else {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => CustomerDetailPage(
+                      customer: cust,
+                      onDelete: _handleDelete,
+                      onUpdate: () async {
+                        await ApiService.saveCustomer(cust);
+                        setState(() {});
+                      },
+                      currentUser: widget.table,
+                    ),
+                  ),
+                );
+                setState(() => _recalculateAllStatuses());
+              }
+            },
+            borderRadius: BorderRadius.circular(15),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      TranslatableText(
+                        cust.name,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (cust.status == "Pending")
+                              ? Colors.red
+                              : Colors.green,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: TranslatableText(
+                          cust.status,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(Icons.phone, size: 14, color: Colors.grey.shade600),
+                      const SizedBox(width: 4),
+                      Text(
+                        cust.primaryPhone,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: Colors.grey.shade800,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Icon(
+                        Icons.location_on,
+                        size: 14,
+                        color: Colors.grey.shade600,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: TranslatableText(
+                          cust.location,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: Colors.grey.shade800,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        "ID: ${cust.id}",
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey.shade500,
+                        ),
+                      ),
+                      Text(
+                        "₹${cust.balance}",
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: cust.balance != "0"
+                              ? Colors.red
+                              : Colors.green,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

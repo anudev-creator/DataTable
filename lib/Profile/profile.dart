@@ -8,6 +8,8 @@ import 'package:datatable/Services/BillingLogic.dart';
 import 'package:datatable/Services/PdfService.dart';
 import 'package:datatable/Services/ApiService.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const Color primaryBlue = Color(0xFF3F51B5);
 
@@ -35,12 +37,13 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   String? _selectedAmount;
   String _currentStatusDisplay = "Completed";
   double _totalBalanceDisplay = 0.0;
-  final List<String> _amounts = ["100", "200", "400"];
+  // final List<String> _amounts = ["100", "200", "400"];
 
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
   final TextEditingController _customAmountCtrl =
       TextEditingController(); // Added controller
+  bool _isProcessing = false; // Prevent double payment
 
   @override
   void initState() {
@@ -168,6 +171,66 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   }
 
   void _processRecharge() async {
+    if (_isProcessing) return;
+
+    // Capture the amount for confirmation
+    String finalAmount = _selectedAmount ?? "0";
+    if (_paymentType != null &&
+        (_paymentType!.startsWith("Balance Payment") ||
+            _paymentType == "New Plan")) {
+      double val = double.tryParse(_customAmountCtrl.text) ?? 0.0;
+      finalAmount = val.toStringAsFixed(0);
+    }
+
+    if ((double.tryParse(finalAmount) ?? 0) < 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: TranslatableText("Amount must be at least ₹1"),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    bool? confirm = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const TranslatableText("Confirm Payment"),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const TranslatableText("Are you sure you want to recharge?"),
+            const SizedBox(height: 10),
+            Text(
+              "Amount: ₹$finalAmount",
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const TranslatableText("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const TranslatableText("Confirm"),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      _executeRecharge();
+    }
+  }
+
+  void _executeRecharge() async {
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+
     final String txnId = "TXN-${Random().nextInt(900000) + 100000}";
     final now = DateTime.now();
     String todayStr =
@@ -237,62 +300,109 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
       });
     });
 
-    _showSuccessPopup(txnId, todayStr, finalAmount);
+    if (mounted) {
+      setState(() => _isProcessing = false);
+      _showSuccessPopup(txnId, todayStr, finalAmount);
+    }
   }
 
   void _showEditModal() {
     final nameCtrl = TextEditingController(text: widget.customer.name);
-    final phoneCtrl = TextEditingController(text: widget.customer.phone);
     final addressCtrl = TextEditingController(text: widget.customer.address);
+    final locationCtrl = TextEditingController(text: widget.customer.location);
+    final postCtrl = TextEditingController(text: widget.customer.postNo);
+    final macCtrl = TextEditingController(text: widget.customer.macAddress);
+    final signalCtrl = TextEditingController(text: widget.customer.signal);
 
-    String getDetail(String key) =>
-        widget.customer.extraDetails[key]?.toString() ?? "";
-
-    final postCtrl = TextEditingController(text: getDetail("Post No"));
-    final workPhoneCtrl = TextEditingController(text: getDetail("Work Phone"));
-    final macCtrl = TextEditingController(text: getDetail("Mac Address"));
-    final signalCtrl = TextEditingController(text: getDetail("Signal"));
+    List<TextEditingController> phoneCtrls = widget.customer.phones.isNotEmpty
+        ? widget.customer.phones
+              .map((p) => TextEditingController(text: p))
+              .toList()
+        : [TextEditingController()];
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const TranslatableText("Edit Customer Details"),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _editField(nameCtrl, "Name"),
-              _editField(postCtrl, "Post No"),
-              _editField(phoneCtrl, "Mobile No", true),
-              _editField(addressCtrl, "Address", false, 2),
-              _editField(workPhoneCtrl, "Work Phone", true),
-              _editField(macCtrl, "Mac Address"),
-              _editField(signalCtrl, "Signal (dBm)"),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setStateModal) {
+          return AlertDialog(
+            title: const TranslatableText("Edit Customer Details"),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _editField(nameCtrl, "Name"),
+                  _editField(postCtrl, "Post No"),
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      "Phones:",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  ...phoneCtrls.asMap().entries.map((entry) {
+                    int idx = entry.key;
+                    var ctrl = entry.value;
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: _editField(ctrl, "Phone ${idx + 1}", true),
+                        ),
+                        if (phoneCtrls.length > 1)
+                          IconButton(
+                            icon: const Icon(
+                              Icons.remove_circle,
+                              color: Colors.red,
+                            ),
+                            onPressed: () {
+                              setStateModal(() => phoneCtrls.removeAt(idx));
+                            },
+                          ),
+                      ],
+                    );
+                  }).toList(),
+                  TextButton.icon(
+                    onPressed: () {
+                      setStateModal(
+                        () => phoneCtrls.add(TextEditingController()),
+                      );
+                    },
+                    icon: const Icon(Icons.add),
+                    label: const Text("Add Phone"),
+                  ),
+                  _editField(addressCtrl, "Address", false, 2),
+                  _editField(locationCtrl, "Location"),
+                  _editField(macCtrl, "Mac Address"),
+                  _editField(signalCtrl, "Signal (dBm)"),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const TranslatableText("Cancel"),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    widget.customer.name = nameCtrl.text;
+                    widget.customer.phones = phoneCtrls
+                        .map((c) => c.text.trim())
+                        .where((t) => t.isNotEmpty)
+                        .toList();
+                    widget.customer.address = addressCtrl.text;
+                    widget.customer.location = locationCtrl.text;
+                    widget.customer.postNo = postCtrl.text;
+                    widget.customer.macAddress = macCtrl.text;
+                    widget.customer.signal = signalCtrl.text;
+                  });
+                  widget.onUpdate();
+                  Navigator.pop(ctx);
+                },
+                child: const TranslatableText("Save Changes"),
+              ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const TranslatableText("Cancel"),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              setState(() {
-                widget.customer.name = nameCtrl.text;
-                widget.customer.phone = phoneCtrl.text;
-                widget.customer.address = addressCtrl.text;
-                widget.customer.extraDetails['Post No'] = postCtrl.text;
-                widget.customer.extraDetails['Work Phone'] = workPhoneCtrl.text;
-                widget.customer.extraDetails['Mac Address'] = macCtrl.text;
-                widget.customer.extraDetails['Signal'] = signalCtrl.text;
-              });
-              widget.onUpdate();
-              Navigator.pop(ctx);
-            },
-            child: const TranslatableText("Save Changes"),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -308,6 +418,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
       controller: c,
       decoration: InputDecoration(label: TranslatableText(l)),
       keyboardType: num ? TextInputType.phone : TextInputType.text,
+      inputFormatters: num ? [FilteringTextInputFormatter.digitsOnly] : [],
       maxLines: lines,
     ),
   );
@@ -539,16 +650,24 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           width: double.infinity,
           height: 52,
           child: ElevatedButton.icon(
-            onPressed: _processRecharge,
-            icon: const Icon(Icons.credit_card, color: Colors.white),
-            label: const TranslatableText(
-              "MAKE PAYMENT",
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1,
-              ),
-            ),
+            onPressed: _isProcessing ? null : _processRecharge,
+            icon: _isProcessing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.credit_card, color: Colors.white),
+            label: _isProcessing
+                ? const Text("Processing...")
+                : const TranslatableText(
+                    "MAKE PAYMENT",
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1,
+                    ),
+                  ),
             style: ElevatedButton.styleFrom(
               backgroundColor: primaryBlue,
               elevation: 4,
@@ -594,15 +713,19 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Divider(),
           ),
-          _infoRow("Phone", widget.customer.phone),
+          ...widget.customer.phones.asMap().entries.map(
+            (e) => _phoneRow("Phone ${e.key + 1}", e.value),
+          ),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Divider(),
           ),
-          _infoRow(
-            "Post No",
-            widget.customer.extraDetails['Post No']?.toString() ?? "-",
+          _infoRow("Location", widget.customer.location),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(),
           ),
+          _infoRow("Post No", widget.customer.postNo),
         ],
       ),
     ),
@@ -715,6 +838,77 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     ],
   );
 
+  void _launchPhone(String phone) async {
+    final Uri launchUri = Uri(scheme: 'tel', path: phone);
+    try {
+      if (!await launchUrl(launchUri)) {
+        throw 'Could not launch $launchUri';
+      }
+    } catch (e) {
+      debugPrint("Error launching phone: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not open dialer: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _phoneRow(String l, String v) {
+    if (v.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: InkWell(
+        onTap: () => _launchPhone(v),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: Colors.green.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Colors.green.shade100),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.phone, size: 16, color: Colors.green),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TranslatableText(
+                    l,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                  ),
+                  Text(
+                    v,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      color: Colors.black87,
+                      fontFamily: 'Roboto', // Improved font feel
+                    ),
+                  ),
+                ],
+              ),
+              const Spacer(),
+              const Icon(Icons.arrow_forward_ios, size: 12, color: Colors.grey),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _infoRow(String l, String v, [bool s = false]) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: Row(
@@ -803,12 +997,40 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                     children: [
                       _tile(Icons.person, "Name", widget.customer.name),
                       _tile(Icons.badge, "ID", widget.customer.id),
-                      _tile(Icons.phone, "Phone", widget.customer.phone),
+                      ...widget.customer.phones.asMap().entries.map(
+                        (e) => _phoneRow("Phone ${e.key + 1}", e.value),
+                      ),
+                      _tile(
+                        Icons.location_city,
+                        "Location",
+                        widget.customer.location,
+                      ),
+                      _tile(
+                        Icons.local_post_office,
+                        "Post No",
+                        widget.customer.postNo,
+                      ),
+                      _tile(
+                        Icons.signal_cellular_alt,
+                        "Signal",
+                        widget.customer.signal,
+                      ),
+                      _tile(
+                        Icons.router,
+                        "Mac Address",
+                        widget.customer.macAddress,
+                      ),
                       _tile(
                         Icons.location_on,
                         "Address",
                         widget.customer.address,
                       ),
+                      _tile(
+                        Icons.attach_money,
+                        "Balance",
+                        "₹${widget.customer.balance}",
+                      ),
+                      _tile(Icons.info, "Status", widget.customer.status),
                       ...widget.customer.extraDetails.entries.map(
                         (e) => _tile(
                           Icons.info_outline,
