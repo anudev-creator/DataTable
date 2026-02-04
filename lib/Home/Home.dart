@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:datatable/Data/TableslistData.dart';
 import 'package:datatable/Services/LanguageProvider.dart';
 import 'package:datatable/Services/TranslationService.dart';
+import 'package:datatable/History/SystemLogPage.dart'; // Added Import
 
 void main() {
   runApp(const AdminApp());
@@ -150,6 +151,19 @@ class _HomeScreenState extends State<HomeScreen>
             builder: (context, _) {
               return Row(
                 children: [
+                  IconButton(
+                    icon: const Icon(Icons.history_edu, color: Colors.white),
+                    tooltip: "View Logs",
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const SystemLogPage(),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 8),
                   Text(
                     LanguageProvider().isMalayalam ? "MAL" : "ENG",
                     style: const TextStyle(color: Colors.white, fontSize: 12),

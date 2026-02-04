@@ -1,4 +1,4 @@
-import 'dart:math';
+﻿import 'dart:math';
 
 import 'package:datatable/Data/Data.dart';
 import 'package:datatable/Data/TableslistData.dart';
@@ -85,28 +85,21 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     });
   }
 
-  List<String> _paymentOptions = ["New Plan"];
+  List<String> _paymentOptions = [];
 
   void _determinePaymentDropdownOptions() {
-    _paymentOptions = ["New Plan"];
+    _paymentOptions = [];
 
-    // 1. Balance Payment Option
-    if (_totalBalanceDisplay > 0) {
-      _paymentOptions.add(
-        "Balance Payment: (₹${_totalBalanceDisplay.toStringAsFixed(0)})",
-      );
-    }
+    // 1. Add Balance/Credit
+    _paymentOptions.add("Add Balance (Credit)");
 
-    // 2. Latest Pending Bill Option
-    // Logic: Show "Pay Due" ONLY if the absolute latest entry in history is overdue.
-    // We do not want to show "Pay Due" for older backlogs if the current cycle is clear.
+    // 2. Add Charge/Debit
+    _paymentOptions.add("Add Charge (Debit)");
 
+    // 3. Latest Pending Bill Option
     if (widget.customer.history.isNotEmpty) {
       // Create a sorted copy of history to find the absolute latest active event
-      // We must exclude "Upcoming" bills (Pending but NOT Due) because they block the current due bill.
       var activeHistory = widget.customer.history.where((e) {
-        // Keep if it is Due (Current/Past Pending) OR if it is Paid (Past)
-        // Exclude if it is Future Pending (isDue == false && status == Pending)
         return e['isDue'] == true || e['status'] != 'Pending';
       }).toList();
 
@@ -115,30 +108,38 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             DateTime.parse(b['date']).compareTo(DateTime.parse(a['date'])),
       );
 
-      if (activeHistory.isNotEmpty) {
-        var absoluteLatest = activeHistory.first;
+      // Find absolute latest *DUE* bill, ignoring newer payments/credits
+      var latestDueBill = activeHistory.firstWhere(
+        (e) => e['isDue'] == true,
+        orElse: () => {},
+      );
+
+      if (latestDueBill.isNotEmpty) {
+        var absoluteLatest = latestDueBill;
 
         if (absoluteLatest['isDue'] == true) {
-          _paymentOptions.add(
-            "Pay Due: ${absoluteLatest['date']} (₹${absoluteLatest['amount']})",
-          );
+          final billDate = DateTime.parse(absoluteLatest['date']);
+          final now = DateTime.now();
+          // Filter: Show only if it is the current month's bill
+          if (billDate.year == now.year && billDate.month == now.month) {
+            _paymentOptions.add(
+              "Pay Due: ${absoluteLatest['date']} (\u20B9${absoluteLatest['amount']})",
+            );
+          }
         }
       }
     }
 
     // Set initial selection logic
     if (_paymentType == null || !_paymentOptions.contains(_paymentType)) {
-      // Default priority: Pay Due -> Balance Payment -> New Plan
+      // Priority: Pay Due -> Add Balance
       if (_paymentOptions.any((e) => e.startsWith("Pay Due"))) {
         _paymentType = _paymentOptions.firstWhere(
           (e) => e.startsWith("Pay Due"),
         );
-      } else if (_paymentOptions.any((e) => e.startsWith("Balance Payment"))) {
-        _paymentType = _paymentOptions.firstWhere(
-          (e) => e.startsWith("Balance Payment"),
-        );
       } else {
-        _paymentType = "New Plan";
+        _paymentType =
+            _paymentOptions.first; // Default to first available (Add Balance)
       }
     }
 
@@ -160,13 +161,14 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
       } catch (e) {
         _selectedAmount = "100";
       }
-    } else if (_paymentType!.startsWith("Balance Payment")) {
+    } else if (_paymentType!.startsWith("Add Balance (Credit)") ||
+        _paymentType!.startsWith("Add Charge (Debit)")) {
       _selectedAmount = "";
       _customAmountCtrl.text = ""; // Start empty as requested
     } else if (_paymentType == "New Plan") {
-      // Keep existing logic or default
-      _selectedAmount = "";
-      _customAmountCtrl.text = "";
+      // Default to Rent amount
+      _selectedAmount = widget.customer.rent;
+      _customAmountCtrl.text = widget.customer.rent;
     }
   }
 
@@ -176,20 +178,47 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     // Capture the amount for confirmation
     String finalAmount = _selectedAmount ?? "0";
     if (_paymentType != null &&
-        (_paymentType!.startsWith("Balance Payment") ||
+        (_paymentType!.startsWith("Add Balance (Credit)") ||
+            _paymentType!.startsWith("Add Charge (Debit)") ||
             _paymentType == "New Plan")) {
       double val = double.tryParse(_customAmountCtrl.text) ?? 0.0;
       finalAmount = val.toStringAsFixed(0);
     }
 
-    if ((double.tryParse(finalAmount) ?? 0) < 1) {
+    double amountVal = double.tryParse(finalAmount) ?? 0;
+
+    if (amountVal < 1) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: TranslatableText("Amount must be at least ₹1"),
+          content: TranslatableText("Amount must be at least \u20B91"),
           backgroundColor: Colors.red,
         ),
       );
       return;
+    }
+
+    // VALIDATION: Prevent Overpayment (Payment > Balance)
+    // Only applies to Credit/Payment, not Debit/Charges
+    if (_paymentType != null &&
+        (_paymentType!.startsWith("Add Balance (Credit)") ||
+            _paymentType!.startsWith("Pay Due"))) {
+      double currentBalance = double.tryParse(widget.customer.balance) ?? 0.0;
+
+      // If balance is negative (User has credit), they shouldn't be paying more?
+      // Usually positive balance = Debt.
+      // If Debt is 300, Payment 301 is blocked.
+
+      if (amountVal > currentBalance) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              "Payment amount (\u20B9$finalAmount) cannot exceed Total Due (\u20B9$currentBalance)",
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
     }
 
     bool? confirm = await showDialog<bool>(
@@ -204,7 +233,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             const TranslatableText("Are you sure you want to recharge?"),
             const SizedBox(height: 10),
             Text(
-              "Amount: ₹$finalAmount",
+              "Amount: \u20B9$finalAmount",
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
             ),
           ],
@@ -239,14 +268,18 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     // Capture the amount strictly before any resets
     String finalAmount = _selectedAmount ?? "0";
     if (_paymentType != null &&
-        (_paymentType!.startsWith("Balance Payment") ||
-            _paymentType == "New Plan")) {
+        (_paymentType!.startsWith("Add Balance (Credit)") ||
+            _paymentType!.startsWith("Add Charge (Debit)"))) {
       double val = double.tryParse(_customAmountCtrl.text) ?? 0.0;
       finalAmount = val.toStringAsFixed(0);
     }
 
+    // Capture Snapshot BEFORE modifying state
+    final oldCustomer = widget.customer.copy();
+
     setState(() {
-      if (_paymentType != null && _paymentType!.startsWith("Balance Payment")) {
+      if (_paymentType != null &&
+          _paymentType!.startsWith("Add Balance (Credit)")) {
         // Decoupled Balance Payment Logic
         // Just add a new entry. BillingLogic will handle the subtraction.
         widget.customer.history.add({
@@ -255,11 +288,24 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           'amount': finalAmount,
           'plan': 'Balance', // Special flag
           'status': txnId,
+          'particulars': 'Manual Bill',
           'isDue': false,
         });
 
         // We do NOT clear due items anymore. They remain as "Due" in history,
         // but the balance calculation will subtract this payment from the total.
+      } else if (_paymentType != null &&
+          _paymentType!.startsWith("Add Charge (Debit)")) {
+        // Debit (Charge): Increases Balance. Stored as NEGATIVE.
+        widget.customer.history.add({
+          'date': todayStr,
+          'paid_on': todayStr,
+          'amount': "-$finalAmount",
+          'plan': 'Balance',
+          'status': txnId,
+          'particulars': 'Manual Bill',
+          'isDue': false,
+        });
       } else if (_paymentType != null && _paymentType!.startsWith("Pay Due")) {
         String targetDate = _paymentType!.split(": ")[1].split(" (")[0];
         int index = widget.customer.history.indexWhere(
@@ -271,38 +317,45 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           widget.customer.history[index]['paid_on'] = todayStr;
           widget.customer.history[index]['isDue'] = false;
         }
-      } else {
-        // Standard / New Plan addition
-        widget.customer.history.add({
-          'date': todayStr,
-          'paid_on': todayStr,
-          'amount': finalAmount,
-          'plan': 'Standard',
-          'status': txnId,
-          'isDue': false,
-        });
       }
       _refreshPageLogic();
     });
 
-    try {
-      await widget.onUpdate().timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => "",
+    // Show Loading Indicator
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Saving Transaction..."),
+          duration: Duration(seconds: 2),
+        ),
       );
-    } catch (e) {
-      print("Save warning: $e");
     }
 
-    Future(() {
-      ApiService.saveCustomer(widget.customer).catchError((e) {
-        print("Background Push Failed: $e");
-      });
-    });
+    try {
+      // 1. Sync Validity Check (Optional but good) - Save to Server
+      await ApiService.saveCustomer(
+        widget.customer,
+        oldCustomer: oldCustomer, // Enable Client-Side Diff check
+      );
 
-    if (mounted) {
-      setState(() => _isProcessing = false);
-      _showSuccessPopup(txnId, todayStr, finalAmount);
+      // 2. Update Parent UI in Background (Don't await for UI feedback)
+      widget.onUpdate();
+
+      if (mounted) {
+        setState(() => _isProcessing = false);
+        _showSuccessPopup(txnId, todayStr, finalAmount);
+      }
+    } catch (e) {
+      print("Save Failed: $e");
+      if (mounted) {
+        setState(() => _isProcessing = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text("Save Failed: $e"),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     }
   }
 
@@ -313,6 +366,16 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     final postCtrl = TextEditingController(text: widget.customer.postNo);
     final macCtrl = TextEditingController(text: widget.customer.macAddress);
     final signalCtrl = TextEditingController(text: widget.customer.signal);
+    final rentCtrl = TextEditingController(text: widget.customer.rent);
+    int tempRechargeDay = widget.customer.rechargeDay;
+    // --- CHANGE 1: Use Controller for Rent Period ---
+    final rentPeriodCtrl = TextEditingController(
+      text: widget.customer.rentPeriod.toString(),
+    );
+    bool isHold = widget.customer.status == 'Hold';
+
+    // Check Provider
+    final isCable = ApiService.currentProvider.name == 'Cable';
 
     List<TextEditingController> phoneCtrls = widget.customer.phones.isNotEmpty
         ? widget.customer.phones
@@ -331,6 +394,36 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _editField(nameCtrl, "Name"),
+                  _editField(rentCtrl, "Rent Amount", true),
+
+                  // CONDITIONAL UI: Recharge Day OR Rent Period
+                  if (isCable)
+                    DropdownButtonFormField<int>(
+                      value: tempRechargeDay,
+                      decoration: const InputDecoration(
+                        labelText: "Recharge Day",
+                      ),
+                      items: [1, 15, 25].map((day) {
+                        return DropdownMenuItem<int>(
+                          value: day,
+                          child: Text(day.toString()),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setStateModal(() => tempRechargeDay = val);
+                        }
+                      },
+                    )
+                  else
+                    // --- CHANGE 2: Text Field for Rent Period ---
+                    _editField(
+                      rentPeriodCtrl,
+                      "Rent Period (Months)",
+                      true,
+                    ), // Numeric input
+
+                  const SizedBox(height: 10),
                   _editField(postCtrl, "Post No"),
                   const Align(
                     alignment: Alignment.centerLeft,
@@ -373,6 +466,16 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                   _editField(locationCtrl, "Location"),
                   _editField(macCtrl, "Mac Address"),
                   _editField(signalCtrl, "Signal (dBm)"),
+                  const Divider(),
+                  SwitchListTile(
+                    title: const Text("Hold Account (Freeze Auto-Bill)"),
+                    subtitle: const Text("Stops monthly rent generation"),
+                    value: isHold,
+                    activeColor: Colors.red,
+                    onChanged: (val) {
+                      setStateModal(() => isHold = val);
+                    },
+                  ),
                 ],
               ),
             ),
@@ -382,23 +485,230 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                 child: const TranslatableText("Cancel"),
               ),
               ElevatedButton(
-                onPressed: () {
-                  setState(() {
-                    widget.customer.name = nameCtrl.text;
-                    widget.customer.phones = phoneCtrls
-                        .map((c) => c.text.trim())
-                        .where((t) => t.isNotEmpty)
-                        .toList();
-                    widget.customer.address = addressCtrl.text;
-                    widget.customer.location = locationCtrl.text;
-                    widget.customer.postNo = postCtrl.text;
-                    widget.customer.macAddress = macCtrl.text;
-                    widget.customer.signal = signalCtrl.text;
-                  });
-                  widget.onUpdate();
-                  Navigator.pop(ctx);
-                },
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(120, 36),
+                ),
                 child: const TranslatableText("Save Changes"),
+                onPressed: () async {
+                  print("DEBUG: Save Button Pressed");
+                  // 0. Capture Snapshot BEFORE applying ANY changes locally
+                  final oldCustomer = widget.customer.copy();
+
+                  // Check for Rent Change Logic BEFORE setState updates the model
+                  bool rentChanged = rentCtrl.text != widget.customer.rent;
+                  String currentPeriodStr = widget.customer.rentPeriod
+                      .toString();
+                  bool periodChanged = rentPeriodCtrl.text != currentPeriodStr;
+
+                  // --- RESTORED BUSINESS LOGIC START ---
+                  try {
+                    if (rentChanged || periodChanged) {
+                      // Rent or Period has changed.
+                      // 1. Capture Past Dues (at OLD Rent rate using CURRENT model state)
+                      final DateTime now = DateTime.now();
+                      final DateTime todayDate = DateTime(
+                        now.year,
+                        now.month,
+                        now.day,
+                      );
+                      String todayStr =
+                          "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+
+                      // List to hold new debit entries so we don't modify list while iterating (though map is safe)
+                      List<Map<String, dynamic>> pastDueEntries = [];
+
+                      for (var item in widget.customer.history) {
+                        if (item['status'] == 'Pending' &&
+                            item['isDue'] == true) {
+                          try {
+                            DateTime itemDate = DateTime.parse(item['date']);
+                            // Only save if it's strictly in the past (before today)
+                            if (itemDate.isBefore(todayDate)) {
+                              pastDueEntries.add({
+                                'date':
+                                    item['date'], // Keep original due date for history sorting
+                                'paid_on':
+                                    todayStr, // Transaction happened today
+                                'amount': "-${item['amount']}", // Debit
+                                'plan': 'Balance',
+                                'status': 'Old Rent Due', // Descriptive status
+                                'particulars':
+                                    'Automated Bill', // Explicitly set to avoid "Manual Bill" default
+                                'isDue': false,
+                              });
+                            }
+                          } catch (e) {
+                            /* ignore */
+                          }
+                        }
+                      }
+
+                      // 2. Add all detailed entries to history
+                      widget.customer.history.addAll(pastDueEntries);
+
+                      // 3. Force Update Rent Start Date to Today (Effective Date of New Rent)
+                      String newStartDate =
+                          "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+                      widget.customer.rentStartDate = newStartDate;
+                      widget.customer.extraDetails['rentStartDate'] =
+                          newStartDate;
+                    }
+
+                    // Update Status based on Hold Toggle
+                    if (isHold && widget.customer.status != 'Hold') {
+                      // Transitioning TO Hold: Preserve Pending Bills as Static Debt
+                      final now = DateTime.now();
+                      String todayStr =
+                          "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+                      List<Map<String, dynamic>> preservedDebts = [];
+                      for (var item in widget.customer.history) {
+                        if (item['status'] == 'Pending' &&
+                            item['isDue'] == true) {
+                          preservedDebts.add({
+                            'date': item['date'],
+                            'paid_on': todayStr,
+                            'amount': "-${item['amount']}", // Negative for Debt
+                            'plan': 'Balance',
+                            'status': 'Old Rent Due', // Descriptive status
+                            'particulars':
+                                'Automated Bill', // Explicitly set to avoid "Manual Bill" default
+                            'isDue': false,
+                          });
+                        }
+                      }
+                      widget.customer.history.addAll(preservedDebts);
+                    }
+
+                    if (isHold) {
+                      widget.customer.status = 'Hold';
+                    } else if (widget.customer.status == 'Hold') {
+                      // Un-holding: Reset Rent Start Date to Today
+                      final now = DateTime.now();
+                      String newStart =
+                          "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+                      widget.customer.rentStartDate = newStart;
+                      widget.customer.extraDetails['rentStartDate'] = newStart;
+
+                      // If Un-holding, reset to standard status logic
+                      double bal =
+                          double.tryParse(widget.customer.balance) ?? 0.0;
+                      widget.customer.status = bal > 0
+                          ? "Pending"
+                          : "Completed";
+                    }
+
+                    widget.customer.name = nameCtrl.text;
+                  } catch (e) {
+                    print("Error in pre-save logic: $e");
+                  }
+                  // --- RESTORED BUSINESS LOGIC END ---
+
+                  // Update Model Logic ... (Existing Logic kept via setStateModal) ...
+                  // We need to ensure setStateModal doesn't crash
+                  try {
+                    setStateModal(() {
+                      // Check for changes BEFORE updating the customer object
+                      bool rentChanged = rentCtrl.text != widget.customer.rent;
+                      int newRentPeriod =
+                          int.tryParse(rentPeriodCtrl.text) ?? 1;
+                      bool periodChanged =
+                          newRentPeriod != widget.customer.rentPeriod;
+
+                      if (rentChanged || (periodChanged && !isCable)) {
+                        final now = DateTime.now();
+                        String todayStr =
+                            "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+                        widget.customer.rentStartDate = todayStr;
+                        widget.customer.extraDetails['rentStartDate'] =
+                            todayStr;
+                      }
+
+                      widget.customer.name = nameCtrl.text;
+                      widget.customer.phones = phoneCtrls
+                          .map((c) => c.text.trim())
+                          .where((t) => t.isNotEmpty)
+                          .toList();
+                      widget.customer.address = addressCtrl.text;
+                      widget.customer.location = locationCtrl.text;
+                      widget.customer.postNo = postCtrl.text;
+                      widget.customer.macAddress = macCtrl.text;
+                      widget.customer.signal = signalCtrl.text;
+                      widget.customer.rent = rentCtrl.text;
+                      widget.customer.rechargeDay = tempRechargeDay;
+                      widget.customer.rentPeriod = newRentPeriod;
+
+                      widget.customer.extraDetails['rent'] = rentCtrl.text;
+
+                      if (isCable) {
+                        widget.customer.extraDetails['rechargeDay'] =
+                            tempRechargeDay;
+                        widget.customer.extraDetails.remove('rentPeriod');
+                      } else {
+                        widget.customer.extraDetails['rentPeriod'] =
+                            widget.customer.rentPeriod;
+                        widget.customer.extraDetails.remove('rechargeDay');
+                      }
+                      if (widget.customer.rentStartDate.isEmpty &&
+                          rentCtrl.text.isNotEmpty &&
+                          rentCtrl.text != "0") {
+                        final now = DateTime.now();
+                        widget.customer.rentStartDate =
+                            "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+                        widget.customer.extraDetails['rentStartDate'] =
+                            widget.customer.rentStartDate;
+                      }
+                      _refreshPageLogic();
+                    });
+                  } catch (e, stack) {
+                    print("ERROR in setStateModal: $e\n$stack");
+                    return; // Stop if model update fails
+                  }
+
+                  // Show non-blocking indicator
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text("Saving Changes..."),
+                        duration: Duration(seconds: 1),
+                      ),
+                    );
+                  }
+
+                  try {
+                    print("DEBUG: Calling ApiService.saveCustomer");
+                    await ApiService.saveCustomer(
+                      widget.customer,
+                      oldCustomer: oldCustomer, // Enable Client-Side Diff
+                    );
+                    print("DEBUG: ApiService.saveCustomer returned");
+
+                    // Success! Update Parent UI and Navigate Back
+                    print("DEBUG: Calling widget.onUpdate");
+                    await widget.onUpdate();
+                    print("DEBUG: widget.onUpdate returned");
+
+                    if (context.mounted) {
+                      print("DEBUG: Popping Dialog");
+                      Navigator.of(ctx).pop(); // Pop Modal using ctx
+
+                      if (context.mounted) {
+                        print("DEBUG: Popping Page");
+                        Navigator.of(context).pop(true); // Pop Page
+                      }
+                    }
+                  } catch (e) {
+                    print("ERROR during Save: $e");
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text("Save Failed: $e"),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    }
+                  }
+                  print("DEBUG: End of Save Handler");
+                },
               ),
             ],
           );
@@ -614,7 +924,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           ),
           child:
               _paymentType != null &&
-                  (_paymentType!.startsWith("Balance Payment") ||
+                  (_paymentType!.startsWith("Add Balance (Credit)") ||
+                      _paymentType!.startsWith("Add Charge (Debit)") ||
                       _paymentType == "New Plan")
               ? TextField(
                   controller: _customAmountCtrl,
@@ -622,7 +933,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                   decoration: const InputDecoration(
                     border: InputBorder.none,
                     hintText: "Enter Amount",
-                    prefixText: "₹ ",
+                    prefixText: "\u20B9 ",
                     prefixStyle: TextStyle(
                       color: Colors.black,
                       fontWeight: FontWeight.bold,
@@ -636,7 +947,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                    "Amount: ₹${_selectedAmount ?? '0'}",
+                    "Amount: \u20B9${_selectedAmount ?? '0'}",
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -706,9 +1017,26 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           ),
           _infoRow(
             "Total Due",
-            "₹${_totalBalanceDisplay.toStringAsFixed(0)}",
+            "\u20B9${_totalBalanceDisplay.toStringAsFixed(0)}",
             true,
           ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(),
+          ),
+          _infoRow("Rent Amount", "\u20B9${widget.customer.rent}"),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(),
+          ),
+          // CONDITIONAL INFO ROW
+          if (ApiService.currentProvider.name == 'Cable')
+            _infoRow(
+              "Recharge Day",
+              "${widget.customer.rechargeDay} of every month",
+            )
+          else
+            _infoRow("Rent Period", "${widget.customer.rentPeriod} Month(s)"),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Divider(),
@@ -752,7 +1080,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             ),
             const SizedBox(height: 20),
             Text(
-              "Transaction: $txnId\nDate: $dateStr\nAmount: ₹$amount",
+              "Transaction: $txnId\nDate: $dateStr\nAmount: \u20B9$amount",
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
@@ -909,27 +1237,35 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     );
   }
 
-  Widget _infoRow(String l, String v, [bool s = false]) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        TranslatableText(l, style: const TextStyle(color: Colors.grey)),
-        TranslatableText(
-          v,
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color:
-                s &&
-                    (l == "Status" && v == "Pending" ||
-                        l == "Total Due" && v != "₹0")
-                ? Colors.red
-                : Colors.black,
+  Widget _infoRow(String l, String v, [bool s = false]) {
+    Color valColor = Colors.black;
+    if (s) {
+      if (l == "Status") {
+        if (v == "Pending")
+          valColor = Colors.red;
+        else if (v == "Hold")
+          valColor = Colors.blueGrey;
+        else
+          valColor = Colors.black; // Completed
+      } else if (l == "Total Due" && v != "\u20B90") {
+        valColor = Colors.red;
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          TranslatableText(l, style: const TextStyle(color: Colors.grey)),
+          TranslatableText(
+            v,
+            style: TextStyle(fontWeight: FontWeight.bold, color: valColor),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   Widget _actionBtn(IconData i, String l, Color c, VoidCallback t) =>
       GestureDetector(
@@ -1028,7 +1364,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                       _tile(
                         Icons.attach_money,
                         "Balance",
-                        "₹${widget.customer.balance}",
+                        "\u20B9${widget.customer.balance}",
                       ),
                       _tile(Icons.info, "Status", widget.customer.status),
                       ...widget.customer.extraDetails.entries.map(
@@ -1084,8 +1420,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   void _confirmDelete(BuildContext ctx) {
     final p = TextEditingController();
     showDialog(
-      context: ctx,
-      builder: (c) => AlertDialog(
+      context: context, // Use State context
+      builder: (passwordDialogCtx) => AlertDialog(
         title: const TranslatableText("Confirm Delete"),
         content: TextField(
           controller: p,
@@ -1096,19 +1432,60 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(c),
+            onPressed: () => Navigator.pop(passwordDialogCtx),
             child: const TranslatableText("Cancel"),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () {
+            onPressed: () async {
               if (p.text == widget.currentUser.password) {
-                widget.onDelete(widget.customer.id);
-                Navigator.pop(c); // Close Dialog
-                Navigator.pop(ctx); // Close Page
+                // 1. Close Password Dialog
+                Navigator.pop(passwordDialogCtx);
+
+                // 2. Show Persistent Loading Dialog
+                showDialog(
+                  context: context,
+                  barrierDismissible: false,
+                  builder: (loadingCtx) =>
+                      const Center(child: CircularProgressIndicator()),
+                );
+
+                try {
+                  // 3. Perform Delete Async
+                  await widget.onDelete(widget.customer.id);
+
+                  // 4. Close Loading Dialog
+                  if (mounted && Navigator.canPop(context)) {
+                    Navigator.pop(context);
+                  }
+
+                  // 5. Close Profile Page with Success
+                  if (mounted) {
+                    Navigator.pop(context, true);
+                  }
+                } catch (e) {
+                  // Error Handling
+                  // Close Loading Dialog first
+                  if (mounted && Navigator.canPop(context)) {
+                    Navigator.pop(context);
+                  }
+
+                  // Show Error Snack
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text("Delete Failed: $e"),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                  }
+                }
               } else {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text("Incorrect Password")),
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text("Incorrect Password"),
+                    backgroundColor: Colors.red,
+                  ),
                 );
               }
             },

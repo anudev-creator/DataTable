@@ -14,9 +14,11 @@ import 'package:datatable/Services/ExcelService.dart';
 import 'package:datatable/Services/PdfService.dart';
 import 'package:datatable/Services/ApiService.dart';
 import 'package:datatable/Services/FileStorageService.dart';
+import 'package:datatable/History/SystemLogPage.dart'; // Added Import
+import 'package:datatable/Login/login.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:datatable/main.dart';
+// import 'package:datatable/main.dart';
 
 const Color primaryBlue = Color(0xFF3F51B5);
 
@@ -37,7 +39,7 @@ class _TableDetailPageState extends State<TableDetailPage>
   // Filter & Sort State
   String _searchQuery = "";
   String _searchColumnKey = "name";
-  String _statusFilter = "All";
+  Set<String> _statusFilters = {"All"};
   String? _locationFilter; // Null = All
   String _pendingDurationFilter = "All"; // New Filter State
   String _unpaidCountFilter = ""; // New Filter State
@@ -60,6 +62,16 @@ class _TableDetailPageState extends State<TableDetailPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    // --- NEW: Switch Provider based on Table Name ---
+    if (widget.table.englishName.toLowerCase().contains("bsnl")) {
+      ApiService.switchProvider("BSNL");
+    } else if (widget.table.englishName.toLowerCase().contains("asianet")) {
+      ApiService.switchProvider("Asianet");
+    } else {
+      ApiService.switchProvider("Cable");
+    }
+    // ------------------------------------------------
 
     _animController = AnimationController(
       vsync: this,
@@ -150,7 +162,7 @@ class _TableDetailPageState extends State<TableDetailPage>
 
   // --- ACTIONS ---
 
-  void _addCustomer({
+  Future<void> _addCustomer({
     required String name,
     required List<String> phones,
     required String address,
@@ -158,26 +170,77 @@ class _TableDetailPageState extends State<TableDetailPage>
     required String postNo,
     required String macAddress,
     required String signal,
-  }) {
+    required String rent,
+    required int rechargeDay,
+    required int rentPeriod, // New Parameter
+    String rentStartDate = "",
+  }) async {
+    final now = DateTime.now();
+    final todayStr =
+        "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
+    final isCable = ApiService.currentProvider.name == 'Cable';
+
+    Map<String, dynamic> extras = {
+      "Connection Date": todayStr, // Fixed hardcoded date
+      "rent": rent,
+      "rentStartDate": rentStartDate,
+    };
+
+    if (isCable) {
+      extras["rechargeDay"] = rechargeDay;
+    } else {
+      extras["rentPeriod"] = rentPeriod;
+    }
+
+    // 1. Create Model (Empty ID initially)
+    final newCustomer = CustomerModel(
+      id: "",
+      name: name,
+      balance: "0",
+      phones: phones,
+      address: address,
+      location: location,
+      postNo: postNo,
+      signal: signal,
+      macAddress: macAddress,
+      status: "Completed",
+      rent: rent,
+      rechargeDay: rechargeDay,
+      rentPeriod: rentPeriod,
+      rentStartDate: rentStartDate,
+      extraDetails: extras,
+    );
+
+    // 2. Add Locally (Optimistic UI)
     setState(() {
-      final newCustomer = CustomerModel(
-        id: _generateNextId(),
-        name: name,
-        balance: "0",
-        phones: phones,
-        address: address,
-        location: location,
-        postNo: postNo,
-        signal: signal,
-        macAddress: macAddress,
-        status: "Completed",
-        extraDetails: {"Connection Date": "2025-12-26"},
-      );
       _customers.add(newCustomer);
-      ApiService.saveCustomer(newCustomer, isNew: true).catchError((e) {
-        _showSnack("Warning: Saved locally, but cloud sync failed.");
-      });
     });
+
+    // 3. Sync & Get ID
+    try {
+      String? serverId = await ApiService.saveCustomer(
+        newCustomer,
+        isNew: true,
+      );
+
+      if (serverId != null && mounted) {
+        setState(() {
+          newCustomer.id = serverId;
+        });
+        _showSnack("Added Customer ID: $serverId");
+      } else {
+        // Fallback: This means the Script is NOT updated
+        if (mounted) {
+          _showSnack(
+            "❌ Critical: Server did not return ID! Please update your Google Apps Script.",
+          );
+          // Attempt to reload just in case
+          _loadData();
+        }
+      }
+    } catch (e) {
+      if (mounted) _showSnack("Warning: Cloud sync failed. ($e)");
+    }
   }
 
   String _generateNextId() {
@@ -345,111 +408,173 @@ class _TableDetailPageState extends State<TableDetailPage>
     final postCtrl = TextEditingController();
     final macCtrl = TextEditingController();
     final signalCtrl = TextEditingController();
+    final rentCtrl = TextEditingController(text: "0");
+    final rentPeriodCtrl = TextEditingController(text: "1"); // For Custom Input
+
+    // UI State
+    int selectedRechargeDay = 1;
+    // int selectedRentPeriod = 1; // Removed in favor of Controller
+
+    // Check Provider
+    final isCable = ApiService.currentProvider.name == 'Cable';
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const TranslatableText("Add New Customer"),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: "Name"),
-              ),
-              TextField(
-                controller: phoneCtrl,
-                decoration: const InputDecoration(
-                  labelText: "Phones (comma separated)",
-                ),
-                keyboardType: TextInputType.phone,
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'[0-9,]')),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setStateModal) {
+          return AlertDialog(
+            title: const TranslatableText("Add New Customer"),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: "Name"),
+                  ),
+                  TextField(
+                    controller: phoneCtrl,
+                    decoration: const InputDecoration(
+                      labelText: "Phones (comma separated)",
+                    ),
+                    keyboardType: TextInputType.phone,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9,]')),
+                    ],
+                  ),
+                  TextField(
+                    controller: addressCtrl,
+                    decoration: const InputDecoration(labelText: "Address"),
+                  ),
+                  Autocomplete<String>(
+                    optionsBuilder: (TextEditingValue textEditingValue) {
+                      if (textEditingValue.text == '') {
+                        return const Iterable<String>.empty();
+                      }
+                      final existingLocations = _customers
+                          .map((c) => c.location)
+                          .where((l) => l.isNotEmpty)
+                          .toSet()
+                          .toList();
+                      return existingLocations.where((option) {
+                        return option.toLowerCase().contains(
+                          textEditingValue.text.toLowerCase(),
+                        );
+                      });
+                    },
+                    onSelected: (String selection) {
+                      locationCtrl.text = selection;
+                      debugPrint('You just selected $selection');
+                    },
+                    fieldViewBuilder:
+                        (
+                          BuildContext context,
+                          TextEditingController fieldTextEditingController,
+                          FocusNode fieldFocusNode,
+                          VoidCallback onFieldSubmitted,
+                        ) {
+                          return TextField(
+                            controller: fieldTextEditingController,
+                            focusNode: fieldFocusNode,
+                            decoration: const InputDecoration(
+                              labelText: "Location",
+                            ),
+                            onChanged: (val) => locationCtrl.text = val,
+                          );
+                        },
+                  ),
+                  TextField(
+                    controller: postCtrl,
+                    decoration: const InputDecoration(labelText: "Post No"),
+                  ),
+                  TextField(
+                    controller: macCtrl,
+                    decoration: const InputDecoration(labelText: "Mac Address"),
+                  ),
+                  TextField(
+                    controller: signalCtrl,
+                    decoration: const InputDecoration(
+                      labelText: "Signal Strength",
+                    ),
+                  ),
+                  TextField(
+                    controller: rentCtrl,
+                    decoration: const InputDecoration(labelText: "Rent Amount"),
+                    keyboardType: TextInputType.number,
+                  ),
+
+                  // CONDITIONAL UI: Recharge Day OR Rent Period
+                  if (isCable)
+                    DropdownButtonFormField<int>(
+                      value: selectedRechargeDay,
+                      decoration: const InputDecoration(
+                        labelText: "Recharge Day",
+                      ),
+                      items: [1, 15, 25].map((day) {
+                        return DropdownMenuItem<int>(
+                          value: day,
+                          child: Text(day.toString()),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setStateModal(() => selectedRechargeDay = val);
+                        }
+                      },
+                    )
+                  else
+                    TextField(
+                      controller: rentPeriodCtrl,
+                      decoration: const InputDecoration(
+                        labelText: "Rent Period (Months)",
+                      ),
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    ),
                 ],
               ),
-              TextField(
-                controller: addressCtrl,
-                decoration: const InputDecoration(labelText: "Address"),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const TranslatableText("Cancel"),
               ),
-              Autocomplete<String>(
-                optionsBuilder: (TextEditingValue textEditingValue) {
-                  if (textEditingValue.text == '') {
-                    return const Iterable<String>.empty();
+              ElevatedButton(
+                onPressed: () {
+                  if (nameCtrl.text.isEmpty || phoneCtrl.text.isEmpty) return;
+
+                  String startDate = "";
+                  if (rentCtrl.text.isNotEmpty && rentCtrl.text != "0") {
+                    final now = DateTime.now();
+                    startDate =
+                        "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
                   }
-                  // Extract unique locations from _customers
-                  final existingLocations = _customers
-                      .map((c) => c.location)
-                      .where((l) => l.isNotEmpty)
-                      .toSet()
-                      .toList();
-                  return existingLocations.where((option) {
-                    return option.toLowerCase().contains(
-                      textEditingValue.text.toLowerCase(),
-                    );
-                  });
+
+                  int parsedRentPeriod = int.tryParse(rentPeriodCtrl.text) ?? 1;
+
+                  _addCustomer(
+                    name: nameCtrl.text,
+                    phones: phoneCtrl.text
+                        .split(',')
+                        .map((e) => e.trim())
+                        .toList(),
+                    address: addressCtrl.text,
+                    location: locationCtrl.text,
+                    postNo: postCtrl.text,
+                    macAddress: macCtrl.text,
+                    signal: signalCtrl.text,
+                    rent: rentCtrl.text,
+                    rechargeDay: selectedRechargeDay,
+                    rentPeriod: parsedRentPeriod,
+                    rentStartDate: startDate,
+                  );
+                  Navigator.pop(ctx);
                 },
-                onSelected: (String selection) {
-                  locationCtrl.text = selection;
-                  debugPrint('You just selected $selection');
-                },
-                fieldViewBuilder:
-                    (
-                      BuildContext context,
-                      TextEditingController fieldTextEditingController,
-                      FocusNode fieldFocusNode,
-                      VoidCallback onFieldSubmitted,
-                    ) {
-                      // Sync external controller with internal one if needed,
-                      // but simpler to just use the internal one's listener to update ours.
-                      // Actually, let's just use the internal one for display and update ours on change.
-                      return TextField(
-                        controller: fieldTextEditingController,
-                        focusNode: fieldFocusNode,
-                        decoration: const InputDecoration(
-                          labelText: "Location",
-                        ),
-                        onChanged: (val) => locationCtrl.text = val,
-                      );
-                    },
-              ),
-              TextField(
-                controller: postCtrl,
-                decoration: const InputDecoration(labelText: "Post No"),
-              ),
-              TextField(
-                controller: macCtrl,
-                decoration: const InputDecoration(labelText: "Mac Address"),
-              ),
-              TextField(
-                controller: signalCtrl,
-                decoration: const InputDecoration(labelText: "Signal Strength"),
+                child: const TranslatableText("Add"),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const TranslatableText("Cancel"),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              if (nameCtrl.text.isEmpty || phoneCtrl.text.isEmpty) return;
-              _addCustomer(
-                name: nameCtrl.text,
-                phones: phoneCtrl.text.split(',').map((e) => e.trim()).toList(),
-                address: addressCtrl.text,
-                location: locationCtrl.text,
-                postNo: postCtrl.text,
-                macAddress: macCtrl.text,
-                signal: signalCtrl.text,
-              );
-              Navigator.pop(ctx);
-            },
-            child: const TranslatableText("Add"),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -556,10 +681,45 @@ class _TableDetailPageState extends State<TableDetailPage>
     List<CustomerModel> result = List.from(_customers);
 
     // 1. Status Filter
-    if (_statusFilter == "Pending") {
-      result = result.where((c) => c.status == "Pending").toList();
-    } else if (_statusFilter != "All") {
-      result = result.where((c) => c.status == _statusFilter).toList();
+    if (!_statusFilters.contains("All")) {
+      bool hasPending = _statusFilters.contains("Pending");
+      bool hasCompleted = _statusFilters.contains("Completed");
+      bool hasHold = _statusFilters.contains("Hold");
+
+      result = result.where((c) {
+        double balance = double.tryParse(c.balance) ?? 0.0;
+
+        // CASE 1: Hold is SELECTED.
+        // It acts as a "Strict Mode". We only show Hold customers.
+        // Pending/Completed become sub-filters for the Hold list.
+        if (hasHold) {
+          if (c.status != "Hold") return false; // Hide non-Hold
+
+          // If both sub-filters are checked (or neither), show ALL Hold
+          if (hasPending && hasCompleted) return true;
+          if (!hasPending && !hasCompleted) return true;
+
+          // Sub-filter Logic
+          if (hasPending && balance > 0) return true;
+          if (hasCompleted && balance <= 0) return true;
+
+          return false;
+        }
+
+        // CASE 2: Hold is NOT Selected.
+        // Pending/Completed are "smart" and include relevant Hold items.
+        if (hasPending) {
+          if (c.status == "Pending") return true;
+          if (c.status == "Hold" && balance > 0) return true;
+        }
+
+        if (hasCompleted) {
+          if (c.status == "Completed") return true;
+          if (c.status == "Hold" && balance <= 0) return true;
+        }
+
+        return false;
+      }).toList();
     }
 
     // 2. Pending Duration Filter (New)
@@ -620,9 +780,12 @@ class _TableDetailPageState extends State<TableDetailPage>
       if (minCount != null && minCount > 0) {
         result = result.where((c) {
           // Count items that are 'Pending' and 'isDue' = true
-          int count = c.history
-              .where((h) => h['status'] == 'Pending' && h['isDue'] == true)
-              .length;
+          int count = c.history.where((h) {
+            final status = h['status'].toString();
+            final isDue = h['isDue'] == true;
+            return (status == 'Pending' && isDue) ||
+                status.contains('Old Rent Due');
+          }).length;
           return count >= minCount;
         }).toList();
       }
@@ -700,15 +863,15 @@ class _TableDetailPageState extends State<TableDetailPage>
           // Background Gradient Header
           Container(
             height: 250,
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
                 colors: [Color(0xFF3F51B5), Color(0xFF5C6BC0)],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
               borderRadius: BorderRadius.only(
-                bottomLeft: Radius.circular(40),
-                bottomRight: Radius.circular(40),
+                bottomLeft: const Radius.circular(40),
+                bottomRight: const Radius.circular(40),
               ),
             ),
           ),
@@ -890,23 +1053,55 @@ class _TableDetailPageState extends State<TableDetailPage>
               ),
               const SizedBox(width: 10),
 
-              // Title Section
+              // Title Section (Provider Selector)
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      widget.table.englishName,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: isMobile ? 20 : 24, // Smaller font on mobile
-                        fontWeight: FontWeight.bold,
-                        shadows: const [
-                          Shadow(color: Colors.black26, blurRadius: 4),
-                        ],
+                    // Provider Dropdown
+                    Theme(
+                      data: Theme.of(context).copyWith(
+                        canvasColor: const Color(0xFF3F51B5), // Match Header
                       ),
-                      overflow: TextOverflow.ellipsis,
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: ApiService.currentProvider.name,
+                          icon: const Icon(
+                            Icons.arrow_drop_down,
+                            color: Colors.white,
+                          ),
+                          isDense: true,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: isMobile ? 20 : 24,
+                            fontWeight: FontWeight.bold,
+                            shadows: const [
+                              Shadow(color: Colors.black26, blurRadius: 4),
+                            ],
+                          ),
+                          items: ApiService.providers.map((p) {
+                            return DropdownMenuItem(
+                              value: p.name,
+                              child: Text(p.label),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            if (val != null &&
+                                val != ApiService.currentProvider.name) {
+                              setState(() {
+                                ApiService.switchProvider(val);
+                                _isLoading = true;
+                              });
+                              _loadData();
+                              _showSnack(
+                                "Switched to ${ApiService.currentProvider.label}",
+                              );
+                            }
+                          },
+                        ),
+                      ),
                     ),
+
                     Text(
                       "System Date: ${DateTime.now().toString().split(' ')[0]}",
                       style: const TextStyle(
@@ -922,6 +1117,20 @@ class _TableDetailPageState extends State<TableDetailPage>
               if (widget.table.role == 'admin')
                 Row(
                   children: [
+                    // --- NEW HISTORY ICON ---
+                    _appBarIcon(
+                      Icons.history_edu,
+                      "View Logs",
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => SystemLogPage(
+                            expectedPassword: widget.table.password,
+                          ),
+                        ),
+                      ),
+                    ),
+
                     if (_isSelectionMode)
                       _appBarIcon(
                         Icons.delete,
@@ -1097,6 +1306,8 @@ class _TableDetailPageState extends State<TableDetailPage>
                                 _statusChip("Pending", Colors.red),
                                 const SizedBox(width: 4),
                                 _statusChip("Completed", Colors.green),
+                                const SizedBox(width: 4),
+                                _statusChip("Hold", Colors.blueGrey),
                               ],
                             ),
                           ),
@@ -1242,8 +1453,8 @@ class _TableDetailPageState extends State<TableDetailPage>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true, // Allow it to take more height if needed
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: const Radius.circular(20)),
       ),
       builder: (context) {
         return StatefulBuilder(
@@ -1263,6 +1474,23 @@ class _TableDetailPageState extends State<TableDetailPage>
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF3F51B5),
                       ),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // Status Filter
+                    const Text(
+                      "Status",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.grey,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: ["All", "Pending", "Completed", "Hold"]
+                          .map((s) => _filterChipOption(s, setSheetState))
+                          .toList(),
                     ),
                     const SizedBox(height: 20),
 
@@ -1408,24 +1636,6 @@ class _TableDetailPageState extends State<TableDetailPage>
                     ),
                     const SizedBox(height: 20),
 
-                    // Filter Status
-                    const Text(
-                      "Filter Status",
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: Colors.grey,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 10,
-                      children: [
-                        _filterChipOption("All", setSheetState),
-                        _filterChipOption("Pending", setSheetState),
-                        _filterChipOption("Completed", setSheetState),
-                      ],
-                    ),
-                    const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
@@ -1450,25 +1660,58 @@ class _TableDetailPageState extends State<TableDetailPage>
   }
 
   Widget _filterChipOption(String status, StateSetter setSheetState) {
-    bool isSelected = _statusFilter == status;
+    bool isSelected = _statusFilters.contains(status);
     return ChoiceChip(
       label: TranslatableText(status),
       selected: isSelected,
       selectedColor: const Color(0xFF3F51B5),
       labelStyle: TextStyle(color: isSelected ? Colors.white : Colors.black),
       onSelected: (val) {
-        if (val) {
-          setState(() => _statusFilter = status);
-          setSheetState(() {});
-        }
+        setState(() {
+          if (status == "All") {
+            // "All" clears others
+            _statusFilters = {"All"};
+          } else {
+            // Toggle specific status
+            if (_statusFilters.contains("All")) {
+              _statusFilters.remove("All");
+            }
+            if (val) {
+              _statusFilters.add(status);
+            } else {
+              _statusFilters.remove(status);
+            }
+            // If empty, revert to All
+            if (_statusFilters.isEmpty) {
+              _statusFilters.add("All");
+            }
+          }
+        });
+        setSheetState(() {});
       },
     );
   }
 
   Widget _statusChip(String status, Color color) {
-    bool isSelected = _statusFilter == status;
+    bool isSelected = _statusFilters.contains(status);
     return GestureDetector(
-      onTap: () => setState(() => _statusFilter = status),
+      onTap: () => setState(() {
+        if (status == "All") {
+          _statusFilters = {"All"};
+        } else {
+          if (_statusFilters.contains("All")) {
+            _statusFilters.remove("All");
+          }
+          if (isSelected) {
+            _statusFilters.remove(status);
+          } else {
+            _statusFilters.add(status);
+          }
+          if (_statusFilters.isEmpty) {
+            _statusFilters.add("All");
+          }
+        }
+      }),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1537,12 +1780,12 @@ class _TableDetailPageState extends State<TableDetailPage>
               color: MaterialStateProperty.resolveWith<Color?>((
                 Set<MaterialState> states,
               ) {
-                if (cust.status == "Pending") {
+                double balance = double.tryParse(cust.balance) ?? 0.0;
+                if (cust.status == "Pending" || balance > 0) {
                   return Colors.red.withOpacity(0.2);
-                } else if (cust.status == "Completed") {
+                } else {
                   return Colors.green.withOpacity(0.1);
                 }
-                return null;
               }),
               selected: isSelected,
               onSelectChanged: (bool? selected) async {
@@ -1554,22 +1797,25 @@ class _TableDetailPageState extends State<TableDetailPage>
                       _selectedIds.remove(cust.id);
                   });
                 } else {
-                  await Navigator.push(
+                  final result = await Navigator.push(
                     context,
                     MaterialPageRoute(
                       builder: (context) => CustomerDetailPage(
                         customer: cust,
-                        onDelete: _handleDelete,
+                        currentUser: widget.table,
                         onUpdate: () async {
-                          // Save changes to backend
-                          await ApiService.saveCustomer(cust);
-                          // Refresh local UI
                           setState(() {});
                         },
-                        currentUser: widget.table,
+                        onDelete: (id) async {
+                          await ApiService.deleteCustomer(id);
+                          // Navigator logic handled by pop(true) result below
+                        },
                       ),
                     ),
                   );
+                  if (result == true) {
+                    _loadData();
+                  }
                   setState(() => _recalculateAllStatuses());
                 }
               },
@@ -1614,7 +1860,7 @@ class _TableDetailPageState extends State<TableDetailPage>
                         value = cust.signal;
                         break;
                       case 'balance':
-                        value = "₹${cust.balance}";
+                        value = "\u20B9${cust.balance}";
                         break;
                       case 'status':
                         value = cust.status;
@@ -1622,6 +1868,21 @@ class _TableDetailPageState extends State<TableDetailPage>
                       default:
                         value = cust.extraDetails[col.key]?.toString() ?? "";
                     }
+                  }
+
+                  // UI POLISH: Show spinner if ID is being generated
+                  if (col.key == 'id' &&
+                      (cust.id.isEmpty || cust.id == "null")) {
+                    return const DataCell(
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFF3F51B5),
+                        ),
+                      ),
+                    );
                   }
 
                   if (col.key == 'balance') {
@@ -1701,20 +1962,27 @@ class _TableDetailPageState extends State<TableDetailPage>
                     _selectedIds.add(cust.id);
                 });
               } else {
-                await Navigator.push(
+                final result = await Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (context) => CustomerDetailPage(
                       customer: cust,
-                      onDelete: _handleDelete,
-                      onUpdate: () async {
-                        await ApiService.saveCustomer(cust);
-                        setState(() {});
-                      },
                       currentUser: widget.table,
+                      onUpdate: () async {
+                        // Callback to refresh data if needed
+                      },
+                      onDelete: (id) async {
+                        await ApiService.deleteCustomer(id);
+                        Navigator.pop(context);
+                        _loadData();
+                      },
                     ),
                   ),
                 );
+                if (result == true) {
+                  _loadData();
+                }
+
                 setState(() => _recalculateAllStatuses());
               }
             },
@@ -1799,7 +2067,7 @@ class _TableDetailPageState extends State<TableDetailPage>
                         ),
                       ),
                       Text(
-                        "₹${cust.balance}",
+                        "\u20B9${cust.balance}",
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,

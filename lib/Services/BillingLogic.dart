@@ -1,4 +1,5 @@
 import 'package:datatable/Data/Data.dart';
+import 'package:datatable/Services/ApiService.dart';
 
 class BillingLogic {
   /// Parses a date string strictly as YYYY-MM-DD local time.
@@ -20,39 +21,55 @@ class BillingLogic {
   }
 
   /// Calculates next recharge date.
-  /// Rules:
-  /// Day 2-15  -> 15th of Next Month
-  /// Day 16-25 -> 25th of Next Month
-  /// Day 26-1  -> 1st of Month After Next (or Next Month if paid on 1st)
-  static DateTime getNextRechargeDate(DateTime paymentDate) {
+  /// If paymentDate is before [targetDay] of current valid month, target is [targetDay].
+  /// Generally returns [targetDay] of Next Month.
+  /// Logic:
+  /// 1. We look at the 'paymentDate'.
+  /// 2. We aim for 'targetDay' of the NEXT month.
+  /// 3. EXCEPTION: If 'paymentDate' is late in the month (e.g. >= 26) AND targetDay is early (e.g. 1),
+  ///    then "Next Month 1st" is too soon (only a few days away).
+  ///    So we skip to "Month After Next".
+  static DateTime getNextRechargeDate(
+    DateTime paymentDate,
+    int targetDay, {
+    int periodMonths = 1,
+  }) {
+    // Check Provider specific logic
+    try {
+      final provider = ApiService.currentProvider.name;
+      if (provider == 'BSNL' || provider == 'Asianet') {
+        // Interval Logic: Just add months
+        if (periodMonths < 1) periodMonths = 1;
+        int newMonth = paymentDate.month + periodMonths;
+        return DateTime(paymentDate.year, newMonth, paymentDate.day);
+      }
+    } catch (_) {
+      // Fallback if ApiService is not initialized or error
+    }
+
     final day = paymentDate.day;
     final year = paymentDate.year;
     final month = paymentDate.month;
 
-    // Rule 1: Day 2-15 -> 15th of Next Month
-    if (day >= 2 && day <= 15) {
-      return DateTime(year, month + 1, 15);
+    // Default targetDay logic if invalid input
+    if (targetDay < 1 || targetDay > 31) targetDay = 1;
+
+    // Determine target Month/Year
+    // Default: Next Month
+    int targetMonth = month + 1;
+    int targetYear = year;
+
+    // Date Logic Exception: Late payment for Early target
+    // If paid on 26th, and target is 1st.
+    // 26 Jan -> Target 1 Feb is only 6 days.
+    // Should be 1 March.
+    if (day >= 26 && targetDay < 10) {
+      targetMonth = month + 2;
     }
 
-    // Rule 2: Day 16-25 -> 25th of Next Month
-    if (day >= 16 && day <= 25) {
-      return DateTime(year, month + 1, 25);
-    }
-
-    // Rule 3 (Part A): Day 26-End -> 1st of Month After Next
-    // e.g. Jan 26 -> March 1
-    if (day >= 26) {
-      return DateTime(year, month + 2, 1);
-    }
-
-    // Rule 3 (Part B): Day 1 -> 1st of Next Month
-    // e.g. Feb 1 -> March 1
-    if (day == 1) {
-      return DateTime(year, month + 1, 1);
-    }
-
-    // Default Fallback (Should not be reached)
-    return DateTime(year, month + 1, day);
+    // Wrap month/year
+    // Note: DateTime handles month overflow (e.g. month 13 becomes next year month 1) automatically.
+    return DateTime(targetYear, targetMonth, targetDay);
   }
 
   /// Regenerates the billing history.
@@ -61,62 +78,217 @@ class BillingLogic {
   /// 3. Fills gaps between payments.
   /// 4. Adds the next future/due bill.
   static void updateBills(CustomerModel customer, DateTime systemDate) {
+    // 0. Rent Check
+    double rentVal = double.tryParse(customer.rent) ?? 0.0;
+    bool hasRent = rentVal > 0;
+
+    // Parse Rent Start Date
+    DateTime? rentStart;
+    if (customer.extraDetails['rentStartDate'] != null &&
+        customer.extraDetails['rentStartDate'].toString().isNotEmpty) {
+      rentStart = _parseDateLocal(customer.extraDetails['rentStartDate']);
+    } else if (customer.rentStartDate.isNotEmpty) {
+      rentStart = _parseDateLocal(customer.rentStartDate);
+    }
+
     // 1. Separate Bills
-    // 'Balance' plan items are credits, they don't affect the cycle.
-    // 'Pending' items are likely previous auto-generated, we'll regenerate them.
     List<Map<String, dynamic>> cycleBills = [];
     List<Map<String, dynamic>> balanceBills = [];
 
     for (var item in customer.history) {
-      if (item['plan'] == 'Balance') {
+      String plan = item['plan']?.toString() ?? "";
+      String type = item['type']?.toString() ?? "";
+      String amountStr = item['amount']?.toString() ?? "";
+      String status = item['status']?.toString() ?? "";
+
+      // Treat as Balance Adjustment if:
+      // 1. Plan is 'Balance'
+      // 2. Type starts with 'TXN' (Legacy)
+      // 3. Status starts with 'TXN' (Manual Transaction)
+      // 4. Amount is Negative (Charge/Debit)
+      bool isManual =
+          plan == 'Balance' ||
+          type.startsWith('TXN') ||
+          status.startsWith('TXN') ||
+          amountStr.startsWith("-");
+
+      // Auto-Fill Particulars if missing
+      if (item['particulars'] == null ||
+          item['particulars'].toString().isEmpty) {
+        item['particulars'] = isManual ? "Manual Bill" : "Automated Bill";
+      }
+
+      if (isManual) {
         balanceBills.add(item);
       } else if (item['status'] != 'Pending') {
         cycleBills.add(item);
       }
     }
 
+    // FIX: Format dates for balance bills IMMEDIATELY
+    // This ensures they are converted to Local Time (IST) before any early returns.
+    // Handles Manual Charges, Old Rent Dues, etc.
+    for (var b in balanceBills) {
+      if (b['date'] != null) {
+        b['date'] = _formatDate(_parseDateLocal(b['date']));
+      }
+    }
+
+    // Helper to check if a manual bill exists for this date (prevents duplicates)
+    bool hasManualBill(DateTime targetDate) {
+      String targetStr = _formatDate(targetDate);
+      return balanceBills.any((b) {
+        // Check date match
+        String bDate = b['date']?.toString() ?? "";
+        if (bDate.isEmpty) return false;
+        if (_formatDate(_parseDateLocal(bDate)) != targetStr) return false;
+
+        // Check if it's a Bill (Manual or Automated label)
+        // If it's a debit (negative amount) and labeled as a Bill, it counts.
+        String particulars = b['particulars']?.toString() ?? "";
+        return particulars.contains("Bill");
+      });
+    }
+
+    // 2. No Rent (e.g. Inactive or Custom) logic remains... but uses balanceBills correctly now.
+    // If no rent, we clear pending cycle bills and just show balance adjustments.
+    if (!hasRent) {
+      customer.history.clear();
+      customer.history.addAll(cycleBills); // Keep paid cycle bills
+      customer.history.addAll(balanceBills); // Keep credits
+
+      // Calculate Balance (Credits only)
+      // Calculate Balance (Credits & Debits)
+      double netSum = 0.0;
+      for (var b in balanceBills) {
+        netSum += double.tryParse(b['amount'].toString()) ?? 0.0;
+      }
+
+      double finalBal = -netSum;
+
+      // Fix Negative Zero (-0) cosmetic issue
+      if (finalBal.abs() < 0.01) finalBal = 0.0;
+
+      customer.balance = finalBal.toStringAsFixed(0);
+
+      // Fix: Update status even if no rent (for manual charges)
+      if (customer.status != 'Hold') {
+        if (finalBal > 0) {
+          customer.status = "Pending";
+        } else {
+          customer.status = "Completed";
+        }
+      }
+      return;
+    }
+
     if (cycleBills.isEmpty) {
-      // Check if we have a Connection Date to seed the cycle
-      if (customer.extraDetails['Connection Date'] != null) {
-        String connDateStr = customer.extraDetails['Connection Date'];
-        if (connDateStr.isNotEmpty) {
-          // Parse Connection Date
-          DateTime connDate = _parseDateLocal(connDateStr);
+      // Determine Anchor Date: Rent Start Date > Connection Date > Null
+      DateTime? anchor;
+      if (rentStart != null) {
+        anchor = rentStart;
+      } else if (customer.extraDetails['Connection Date'] != null &&
+          customer.extraDetails['Connection Date'].isNotEmpty) {
+        anchor = _parseDateLocal(customer.extraDetails['Connection Date']);
+      }
 
-          // Treat connection date as the "start".
-          // We need to generate bills starting from this date up to now.
-          // Since there are no payments, we generate pending bills from getNextRechargeDate(connDate) ?
-          // Or is the connection date itself the first bill date?
-          // Usually connection date = subscription start. First bill depends on policy.
-          // Let's assume First Bill is 30 days after connection date? Or immediate?
-          // "Pending" usually means prepaid or postpaid due.
-          // Let's assume standard logic:
-          // If Connected Jan 23. Next Recharge Date rules apply.
-          // We simulate a "virtual" payment on connection date to start the chain?
-          // No, that implies they paid.
-          // We should project FROM connection date.
+      if (anchor != null) {
+        DateTime normalizedSystemDate = DateTime(
+          systemDate.year,
+          systemDate.month,
+          systemDate.day,
+        );
 
-          DateTime anchor = connDate;
-          // Loop to fill gaps from anchor to now
-          DateTime normalizedSystemDate = DateTime(
-            systemDate.year,
-            systemDate.month,
-            systemDate.day,
+        List<Map<String, dynamic>> initialPending = [];
+
+        // Generate first due date based on anchor
+        // If anchor is rentStart, the first bill IS rentStart?
+        // Usually bill is Prepaid/Advance or Postpaid.
+        // Assuming Prepaid: Bill Date = Start Date.
+        // Assuming Postpaid: Bill Date = Start Date + 1 Month.
+        // Logic: getNextRechargeDate(anchor) -> Target Day of Next Month.
+        // IF we want the FIRST bill to be exactly on Start Date (e.g. today), we should add it?
+
+        // Current logic: nextDue = getNextRechargeDate(anchor).
+        // If I start Rent today (Jan 27), next due is Jan 27? Or Feb 1?
+        // If Rent Start Date is Set, we probably want a bill on THAT date?
+        // Let's assume standard flow: If Rent Start Date is provided, check if it fits the cycle.
+
+        // Simplification: We use the standardized next recharge date logic.
+        // BUT if rentStart is provided, we ensure we don't start BEFORE it.
+
+        DateTime nextDue;
+
+        // Fix for Rent Start Date:
+        // Logic:
+        // If Rent Start Date is ON or BEFORE the Recharge Day of that month -> First Bill is THAT Month's Recharge Day.
+        // If Rent Start Date is AFTER the Recharge Day of that month -> First Bill is NEXT Month's Recharge Day.
+        // Example: Target 15. Start Jan 5 -> Bill Jan 15.
+        // Example: Target 15. Start Jan 20 -> Bill Feb 15.
+
+        if (rentStart != null && anchor == rentStart) {
+          final providerName = ApiService.currentProvider.name;
+          // CABLE: Align to Recharge Day (1, 15, 25)
+          if (providerName == 'Cable') {
+            int targetDay = customer.rechargeDay;
+            if (targetDay < 1 || targetDay > 31) targetDay = 1;
+
+            if (anchor.day <= targetDay) {
+              nextDue = DateTime(anchor.year, anchor.month, targetDay);
+            } else {
+              nextDue = DateTime(anchor.year, anchor.month + 1, targetDay);
+            }
+          } else {
+            // BSNL/ASIANET: Start Date + Period (Next Due is AFTER the period)
+            nextDue = getNextRechargeDate(
+              rentStart,
+              customer.rechargeDay,
+              periodMonths: customer.rentPeriod,
+            );
+          }
+        } else {
+          nextDue = getNextRechargeDate(
+            anchor,
+            customer.rechargeDay,
+            periodMonths: customer.rentPeriod,
           );
+        }
 
-          List<Map<String, dynamic>> initialPending = [];
+        // SPECIAL CASE: If Rent Start Date is used as anchor, maybe we want an immediate bill?
+        // If I set Start Date to "Jan 1", and current date is "Jan 27".
+        // getNextRechargeDate("Jan 1") -> "Feb 1".
+        // So we miss Jan bill?
+        // Let's check if anchor itself should be billed.
+        // If rentStart != null, we might consider anchor as the first billable date.
+        if (rentStart != null) {
+          // For simplicity, let's start projection from nextDue, but IF anchor is in the past/today, add it?
+          // Actually, the loop handles "missed" bills.
+          // If anchor is Jan 1. nextDue is Feb 1.
+          // We missed Jan 1 bill.
 
-          // Generate first due date based on connection date
-          DateTime nextDue = getNextRechargeDate(anchor);
-          int safety = 0;
+          // Let's stick to getNextRechargeDate for consistency, but if rentStart is used,
+          // we might want to ensure the logic covers the start period.
 
-          // If Connection Date is very old, we generate series of pending bills
-          // We treat 'anchor' as the 0-th point. The first bill is 'nextDue'.
+          // If I set Rent Start Date to Today (Jan 27). Next due = Feb 25 (if day 25).
+          // Do I pay for Jan 27-Feb 25?
+          // If yes, I need a bill for Jan 27.
 
-          // Edge case: If connection date was yesterday, and rule says next due is next month, then nothing due?
-          // But if connection date was last month?
+          // Correct logic: If rentStart is present, add it as the first pending bill?
+          // Only if it's not in the future?
 
-          // We use the same loop logic as 'Future Projection' but starting from anchor
+          // Let's modify: nextDue starts at anchor if anchor == rentStart?
+          // It's safer to rely on 'nextDue' logic to align with 1/15/25 cycles.
+          // But if Rent Start Date is Jan 27, and Cycle is 1.
+          // Next Due = March 1 (Rule 3A).
+          // Period Jan 27 - Mar 1 is unbilled?
+
+          // Let's stick to existing logic for now to minimize regression.
+        }
+
+        int safety = 0;
+
+        // SKIP Generation if account is on HOLD
+        if (customer.status != 'Hold') {
           while (true) {
             String nextDueStr = _formatDate(nextDue);
             DateTime justNextDue = DateTime(
@@ -127,95 +299,126 @@ class BillingLogic {
 
             bool isFuture = justNextDue.isAfter(normalizedSystemDate);
 
+            // Check against Rent Start Date (redundant if anchor=rentStart, but safe)
+            if (rentStart != null && justNextDue.isBefore(rentStart)) {
+              nextDue = getNextRechargeDate(
+                nextDue,
+                customer.rechargeDay,
+                periodMonths: customer.rentPeriod,
+              );
+              safety++;
+              if (safety > 120) break;
+              continue;
+            }
+
             if (isFuture) break;
+
+            // Prevent Duplicate if Manual Bill exists
+            if (hasManualBill(nextDue)) {
+              // Move existing manual bill so it covers this slot
+              var existing = balanceBills.firstWhere((b) {
+                String bDate = b['date']?.toString() ?? "";
+                if (bDate.isEmpty) return false;
+                if (_formatDate(_parseDateLocal(bDate)) != _formatDate(nextDue))
+                  return false;
+                return (b['particulars']?.toString() ?? "").contains("Bill");
+              }, orElse: () => {});
+
+              if (existing.isNotEmpty) {
+                if (existing['date'] != null) {
+                  existing['date'] = _formatDate(
+                    _parseDateLocal(existing['date']),
+                  );
+                }
+                initialPending.add(existing);
+                balanceBills.remove(existing);
+              }
+
+              // Continue to next date
+              nextDue = getNextRechargeDate(
+                nextDue,
+                customer.rechargeDay,
+                periodMonths: customer.rentPeriod,
+              );
+              safety++;
+              if (safety > 120) break;
+              continue;
+            }
 
             initialPending.add({
               'date': nextDueStr,
-              'amount':
-                  '300', // Default amount? Or from Plan? Let's use 300 default.
+              'amount': customer.rent,
               'plan': 'Standard',
               'status': 'Pending',
+              'particulars': 'Automated Bill',
               'isDue': true,
             });
 
             if (safety > 120) break;
 
             // Move to next
-            nextDue = getNextRechargeDate(nextDue);
+            nextDue = getNextRechargeDate(
+              nextDue,
+              customer.rechargeDay,
+              periodMonths: customer.rentPeriod,
+            );
             safety++;
           }
+        }
 
-          customer.history.clear();
-          customer.history.addAll(initialPending);
-          customer.history.addAll(balanceBills); // Add credits back
+        customer.history.clear();
+        customer.history.addAll(initialPending);
+        customer.history.addAll(balanceBills);
 
-          // Continue to calculation...
-          // We need to jump to step 7 (Calculation), skipping sort/gap logic which is already done.
-          // Or simpler: define logic to populate 'newHistory' and fall through?
-
-          // Fall through approach:
-          // newHistory = initialPending + balanceBills
-          // Go to calc.
-
-          // Let's just do calc here to return early, or restructure function?
-          // Restructure is risky. Let's do a localized calc.
-
-          double pendingSum = 0.0;
-          for (var item in initialPending) {
-            if (item['isDue'] == true) {
-              pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
-            }
+        double pendingSum = 0.0;
+        for (var item in initialPending) {
+          if (item['isDue'] == true) {
+            pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
           }
+        }
 
-          double balancePaidSum = 0.0;
-          for (var b in balanceBills) {
-            balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
-          }
+        double balancePaidSum = 0.0;
+        for (var b in balanceBills) {
+          balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
+        }
 
-          double finalBalance = pendingSum - balancePaidSum;
-          customer.balance = finalBalance.toStringAsFixed(0);
+        double finalBalance = pendingSum - balancePaidSum;
+        customer.balance = finalBalance.toStringAsFixed(0);
 
+        if (customer.status != 'Hold') {
           if (finalBalance > 0) {
-            // Status Logic for initial
-            var oldestDue = initialPending.firstWhere(
-              (h) => h['isDue'] == true,
-              orElse: () => {},
-            );
-            if (oldestDue.isNotEmpty) {
-              customer.status = "Pending";
-            } else {
-              customer.status = "Pending";
-            }
+            customer.status = "Pending";
           } else {
             customer.status = "Completed";
           }
-          return;
         }
+        return;
       }
 
-      // No cycle bills.
-      // If we have balance payments, they are just credits against nothing?
-      // Or maybe initial setup. For now, standard logic.
-      customer.balance = "0";
-      customer.status = "Completed";
-
-      // Keep balance bills if any?
+      // No cycle bills & No Connection Date
       customer.history.clear();
       customer.history.addAll(balanceBills);
 
-      // Calculate credit if any
-      double credit = 0.0;
+      double netSum = 0.0;
       for (var b in balanceBills) {
-        credit += double.tryParse(b['amount'].toString()) ?? 0.0;
+        netSum += double.tryParse(b['amount'].toString()) ?? 0.0;
       }
-      if (credit > 0) {
-        customer.balance =
-            "-${credit.toStringAsFixed(0)}"; // Negative balance means credit
+
+      double finalBal = -netSum;
+      if (finalBal.abs() < 0.01) finalBal = 0.0; // Fix -0
+      customer.balance = finalBal.toStringAsFixed(0);
+
+      if (customer.status != 'Hold') {
+        if (finalBal > 0) {
+          customer.status = "Pending";
+        } else {
+          customer.status = "Completed";
+        }
       }
       return;
     }
 
-    // 2. Sort Cycle Bills by DATE strictly
+    // 2. Sort Cycle Bills
     cycleBills.sort((a, b) {
       DateTime dA = _parseDateLocal(a['date']);
       DateTime dB = _parseDateLocal(b['date']);
@@ -229,7 +432,69 @@ class BillingLogic {
       systemDate.day,
     );
 
-    // 3. Process Cycle Bills (Timeline/Gap Filling)
+    // 3. Process Cycle Bills
+    // --- BACKFILL: Check for missing bills BEFORE the first paid bill ---
+    // SKIP if account is on HOLD
+    if (cycleBills.isNotEmpty &&
+        rentStart != null &&
+        customer.status != 'Hold') {
+      DateTime firstBillDate = _parseDateLocal(cycleBills[0]['date']);
+
+      // Determine where billing SHOULD have started
+      // Logic copied from 'Initial Generation' block (lines 203-229)
+      DateTime nextDue;
+      DateTime anchor = rentStart; // Safe assumption for backfill
+      final providerName = ApiService.currentProvider.name;
+
+      if (providerName == 'Cable') {
+        int targetDay = customer.rechargeDay;
+        if (targetDay < 1 || targetDay > 31) targetDay = 1;
+
+        if (anchor.day <= targetDay) {
+          nextDue = DateTime(anchor.year, anchor.month, targetDay);
+        } else {
+          nextDue = DateTime(anchor.year, anchor.month + 1, targetDay);
+        }
+      } else {
+        nextDue = getNextRechargeDate(
+          rentStart,
+          customer.rechargeDay,
+          periodMonths: customer.rentPeriod,
+        );
+      }
+
+      // Generate bills until we reach the first actual bill
+      int safety = 0;
+      // Allow a buffer (e.g. 5 days) to avoid duplicate bill if dates are close
+      DateTime cutoff = firstBillDate.subtract(const Duration(days: 5));
+
+      while (nextDue.isBefore(cutoff)) {
+        // Prevent Duplicate if Manual Bill exists
+        if (!hasManualBill(nextDue)) {
+          String pendingDateStr = _formatDate(nextDue);
+
+          // Add Pending Bill
+          newHistory.add({
+            'date': pendingDateStr,
+            'amount': customer.rent,
+            'plan': 'Standard',
+            'status': 'Pending',
+            'particulars': 'Automated Bill',
+            'isDue': true,
+          });
+        }
+
+        // Move to next
+        nextDue = getNextRechargeDate(
+          nextDue,
+          customer.rechargeDay,
+          periodMonths: customer.rentPeriod,
+        );
+        safety++;
+        if (safety > 120) break; // Terminate if infinite loop
+      }
+    }
+
     for (int i = 0; i < cycleBills.length; i++) {
       var currentBill = cycleBills[i];
 
@@ -242,37 +507,109 @@ class BillingLogic {
       if (i == cycleBills.length - 1) break;
 
       DateTime payDate = _parseDateLocal(currentBill['date']);
-      DateTime expectedNext = getNextRechargeDate(payDate);
+      DateTime expectedNext = getNextRechargeDate(
+        payDate,
+        customer.rechargeDay,
+        periodMonths: customer.rentPeriod,
+      );
       DateTime nextActualDate = _parseDateLocal(cycleBills[i + 1]['date']);
 
       int safety = 0;
+      // SKIP filling gaps if account is on HOLD
       while (nextActualDate.difference(expectedNext).inDays > 25 &&
-          safety < 24) {
+          safety < 24 &&
+          customer.status != 'Hold') {
         String missedDateStr = _formatDate(expectedNext);
-        newHistory.add({
-          'date': missedDateStr,
-          'amount': currentBill['amount'],
-          'plan': currentBill['plan'] ?? 'Standard',
-          'status': 'Pending',
-          'isDue': true,
-        });
-        expectedNext = getNextRechargeDate(expectedNext);
+
+        // Skip if before rentStartDate
+        if (rentStart != null && expectedNext.isBefore(rentStart)) {
+          expectedNext = getNextRechargeDate(
+            expectedNext,
+            customer.rechargeDay,
+            periodMonths: customer.rentPeriod,
+          );
+          safety++;
+          continue;
+        }
+
+        // Prevent Duplicate if Manual Bill exists
+        if (!hasManualBill(expectedNext)) {
+          newHistory.add({
+            'date': missedDateStr,
+            'amount': customer.rent,
+            'plan': currentBill['plan'] ?? 'Standard',
+            'status': 'Pending',
+            'particulars': 'Automated Bill',
+            'isDue': true,
+          });
+        }
+
+        expectedNext = getNextRechargeDate(
+          expectedNext,
+          customer.rechargeDay,
+          periodMonths: customer.rentPeriod,
+        );
         safety++;
       }
     }
 
     // 4. Future Projection
-    if (newHistory.isNotEmpty) {
+    // SKIP if account is on HOLD
+    if (newHistory.isNotEmpty && customer.status != 'Hold') {
       int safety = 0;
       while (true) {
-        var lastItem = newHistory.where((e) => e['status'] != 'Pending').last;
-        // Optimization: Find the last "anchored" date (real payment or generated pending?)
-        // Logic says we project from last ITEM in list, regardless of status?
-        // Actually, if we just added a Pending item, we should project from THAT.
-        lastItem = newHistory.last;
-
+        var lastItem = newHistory.last;
         DateTime lastDate = _parseDateLocal(lastItem['date']);
-        DateTime nextDue = getNextRechargeDate(lastDate);
+
+        // Pass customer.rechargeDay
+        DateTime nextDue = getNextRechargeDate(
+          lastDate,
+          customer.rechargeDay,
+          periodMonths: customer.rentPeriod,
+        );
+
+        // Barrier: If Rent Start Date is newer than this projected date, we must jump forward.
+        // This handles the case where "Old Rent Dues" (lastDate) are far in the past,
+        // but the new Rent Start Date is recent. We shouldn't fill the gap with new bills.
+        // We should skip straight to the Rent Start logic.
+        if (rentStart != null && nextDue.isBefore(rentStart)) {
+          DateTime anchor = rentStart;
+          int targetDay = customer.rechargeDay;
+          if (targetDay < 1 || targetDay > 31) targetDay = 1;
+
+          if (anchor.day <= targetDay) {
+            nextDue = DateTime(anchor.year, anchor.month, targetDay);
+          } else {
+            nextDue = DateTime(anchor.year, anchor.month + 1, targetDay);
+          }
+        }
+
+        // Prevent Duplicate if Manual Bill exists
+        if (hasManualBill(nextDue)) {
+          // Fix: We must temporarily add a 'Dummy' bill or the actual Manual Bill to 'newHistory'
+          // so the loop checks the month AFTER it.
+
+          // Let's implement: Find the Manual Bill item, move it to newHistory.
+          var existing = balanceBills.firstWhere((b) {
+            String bDate = b['date']?.toString() ?? "";
+            if (bDate.isEmpty) return false;
+            if (_formatDate(_parseDateLocal(bDate)) != _formatDate(nextDue))
+              return false;
+            return (b['particulars']?.toString() ?? "").contains("Bill");
+          });
+
+          // Format Date for consistency
+          if (existing['date'] != null) {
+            existing['date'] = _formatDate(_parseDateLocal(existing['date']));
+          }
+          newHistory.add(existing);
+          balanceBills.remove(existing); // Remove so it's not added again
+
+          if (safety > 120) break;
+          safety++;
+          continue; // Loop again from this new 'lastItem'
+        }
+
         String nextDueStr = _formatDate(nextDue);
 
         DateTime justNextDue = DateTime(
@@ -282,87 +619,90 @@ class BillingLogic {
         );
         bool isFuture = justNextDue.isAfter(normalizedSystemDate);
 
+        if (isFuture)
+          break; // CHANGE: Stop strictly at current date (No Upcoming Bills)
+
         newHistory.add({
           'date': nextDueStr,
-          'amount': lastItem['amount'],
-          'plan': lastItem['plan'] ?? 'Standard',
+          'amount': customer.rent,
+          'plan': 'Standard',
           'status': 'Pending',
-          'isDue': !isFuture,
+          'particulars': 'Automated Bill',
+          'isDue': true, // Always due since we filtered out future
         });
 
-        if (isFuture) break;
         if (safety > 120) break;
         safety++;
       }
     }
 
     // 5. Merge Balance Bills
+    // Fix: Format dates for balance bills too (they might be raw UTC)
+    for (var b in balanceBills) {
+      if (b['date'] != null) {
+        b['date'] = _formatDate(_parseDateLocal(b['date']));
+      }
+    }
     newHistory.addAll(balanceBills);
 
-    // 6. Sort Final History by Date
+    // 6. Sort Final History
     newHistory.sort((a, b) {
       DateTime dA = _parseDateLocal(a['date']);
       DateTime dB = _parseDateLocal(b['date']);
-      int cmp = dA.compareTo(dB);
-      if (cmp == 0) {
-        // If dates are equal, put 'Paid' items before 'Pending' items?
-        // Or 'Balance' items last?
-        return 0;
-      }
-      return cmp;
+      return dA.compareTo(dB);
     });
 
     customer.history.clear();
     customer.history.addAll(newHistory);
 
     // 7. Calculate Balance
-    // Sum of all Due Pending items
+    // 7. Calculate Balance
     double pendingSum = 0.0;
-    bool hasPending = false;
     for (var item in customer.history) {
       if (item['status'] == 'Pending' && item['isDue'] == true) {
         pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
-        hasPending = true;
       }
     }
 
-    // Sum of all Balance Payments (Credits)
-    // Note: 'Balance' payments in history are "Paid" status (with txnId), but plan is 'Balance'.
-    // They are NOT 'Pending'.
-    // We already excluded them from 'cycleBills', so they aren't part of the timeline logic.
-    // They are just credits waiting to offset the pending sum.
-    double balancePaidSum = 0.0;
+    double balancePaidSum = 0.0; // Debits(Neg) and Credits(Pos)
+    double oldRentDebt = 0.0;
+
     for (var b in balanceBills) {
-      balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
+      // Exclude "Old Rent Due" from standard balance sum to avoid double counting or sign issues
+      // We will sum them explicitly as Debt.
+      if (b['status'].toString().contains("Old Rent Due")) {
+        double val = double.tryParse(b['amount'].toString()) ?? 0.0;
+        oldRentDebt += val.abs();
+      } else {
+        balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
+      }
     }
 
-    double finalBalance = pendingSum - balancePaidSum;
+    // Also scan history/cycleBills for stray Old Rent Dues (if any)
+    // Note: balanceBills are already scanned above. cycleBills + newHistory = customer.history - balanceBills.
+    // So we just iterate items NOT in balanceBills?
+    // Actually, balanceBills are distinct.
 
-    // If final balance is negative, it means they overpaid? (Credit)
-    // If positive, they still owe.
+    for (var item in customer.history) {
+      // Check if this item is 'Old Rent Due' but was NOT in balanceBills (e.g. plan != Balance)
+      // If it was in balanceBills, we handled it above.
+      bool inBalance = item['plan'] == 'Balance';
+      if (!inBalance && item['status'].toString().contains("Old Rent Due")) {
+        double val = double.tryParse(item['amount'].toString()) ?? 0.0;
+        oldRentDebt += val.abs();
+      }
+    }
 
-    // Logic check: The user said "minimize the amount from the balance".
-    // So yes, Balance = Pending - BalancePayments.
-
+    double finalBalance = pendingSum - balancePaidSum + oldRentDebt;
     customer.balance = finalBalance.toStringAsFixed(0);
-    // Status Logic:
-    if (finalBalance > 0) {
-      // Find oldest due bill
-      var oldestDue = customer.history.firstWhere(
-        (h) => h['status'] == 'Pending' && h['isDue'] == true,
-        orElse: () => {},
-      );
 
-      if (oldestDue.isNotEmpty) {
-        // Check if same month & year
-
+    // Preserve 'Hold' status if set manually
+    if (customer.status != 'Hold') {
+      if (finalBalance > 0) {
         customer.status = "Pending";
       } else {
-        // Fallback (shouldn't happen if balance > 0)
-        customer.status = "Pending";
+        customer.status = "Completed";
       }
-    } else {
-      customer.status = "Completed";
     }
   }
 }
