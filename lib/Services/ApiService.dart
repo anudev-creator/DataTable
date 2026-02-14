@@ -27,25 +27,25 @@ class ApiService {
       name: 'Cable',
       label: 'Cable TV',
       mainUrl:
-          'https://script.google.com/macros/s/AKfycbw5qtZrVTSTWNHcbaADJnaer_yc7KysXUW6bcelWwtKEwSHXaeK3tX-SxQYfrPzbm8R/exec',
+          'https://script.google.com/macros/s/AKfycbwbdIQwTsLwkFYOsUsb_1kO0bzLVIQzUdUt9_XRysl1iuFIZLRAk41z6n4n8VgiRZeM/exec',
       backupUrl:
-          'https://script.google.com/macros/s/AKfycbxBkLh2baGlbhFmiGVgpx5Jd1t0R3SZ4-6nB31xCD_aFxcN1qnT86JsPiZubVr9e0n_Wg/exec',
+          'https://script.google.com/macros/s/AKfycbxJg71k_u9ToVphvdQs_EA6s__rvIpTI-8JWd4uReTaraAWwynt66qyPOJuyDzpHRkwdA/exec',
     ),
     const ServiceProvider(
       name: 'BSNL',
       label: 'BSNL',
       mainUrl:
-          'https://script.google.com/macros/s/AKfycbwMZsSkZHURc1AFVmOy06Qix0sioWU4yT9NHWlgDUDDU17tS6vLuoHhRl3gYwM9OC2r/exec',
+          'https://script.google.com/macros/s/AKfycbzBkC5BHFlZVwaAVeRusNC2K0uLjiABC_pH30KNiGmhfra0HR6hFu7xL9gRZ1My4o0q/exec',
       backupUrl:
-          'https://script.google.com/macros/s/AKfycbzJOxY6z-Y3bobeQ99AX1cD-wcD47eq6mYs9FhWJzgU213EmnsmfZRRCqJccTT8U9H6/exec',
+          'https://script.google.com/macros/s/AKfycby-NEju5z8YNwKNRa5RYg7Q12_-2Yb9FoRS55N4pJYS7i9sLewXrJCRbFzrNaE7ScNunA/exec',
     ),
     const ServiceProvider(
       name: 'Asianet',
       label: 'Asianet',
       mainUrl:
-          'https://script.google.com/macros/s/AKfycbyccz7Bcj6tfwIiT3rbRf5W9KrjKhScxdNpkiNRe7EHf3E_xE3RXspvPCKrYiCUpz2g/exec',
+          'https://script.google.com/macros/s/AKfycbxTYF6xd3VBYN4NJ33OTQOnysLvWepPDYz3v7hkRTnaAZW3Oeh9oDP1OLEyAgv9aXiJmg/exec',
       backupUrl:
-          'https://script.google.com/macros/s/AKfycbzjptS9kkTdnLGvh0-Z8sCMGqIsySZGh7gfpMDHAW4QOR1xxyKzg_WLF4CAribGoT497A/exec',
+          'https://script.google.com/macros/s/AKfycbxHwUR7GmXffTUbgh-gUQ-F4yMdPtO0rEdjt11ouDjo01INmh1EGHKZWPD7Jd4lm0m-gg/exec',
     ),
   ];
 

@@ -44,6 +44,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   final TextEditingController _customAmountCtrl =
       TextEditingController(); // Added controller
   bool _isProcessing = false; // Prevent double payment
+  bool _isDeleting = false; // Prevent double delete & show overlay
 
   @override
   void initState() {
@@ -690,11 +691,6 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                     if (context.mounted) {
                       print("DEBUG: Popping Dialog");
                       Navigator.of(ctx).pop(); // Pop Modal using ctx
-
-                      if (context.mounted) {
-                        print("DEBUG: Popping Page");
-                        Navigator.of(context).pop(true); // Pop Page
-                      }
                     }
                   } catch (e) {
                     print("ERROR during Save: $e");
@@ -740,98 +736,109 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
 
     return Scaffold(
       backgroundColor: const Color(0xFFF0F2F5),
-      body: CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            expandedHeight: 220,
-            floating: false,
-            pinned: true,
-            backgroundColor: primaryBlue,
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.print, color: Colors.white),
-                onPressed: () =>
-                    PdfService.generateCustomerHistory(widget.customer),
-                tooltip: "Print History",
-              ),
-            ],
-            flexibleSpace: FlexibleSpaceBar(
-              background: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Color(0xFF3F51B5), Color(0xFF5C6BC0)],
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
+      body: Stack(
+        children: [
+          CustomScrollView(
+            slivers: [
+              SliverAppBar(
+                expandedHeight: 220,
+                floating: false,
+                pinned: true,
+                backgroundColor: primaryBlue,
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.print, color: Colors.white),
+                    onPressed: () =>
+                        PdfService.generateCustomerHistory(widget.customer),
+                    tooltip: "Print History",
                   ),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const SizedBox(height: 50),
-                    Hero(
-                      tag: 'avatar_${widget.customer.id}',
-                      child: CircleAvatar(
-                        radius: 50,
-                        backgroundColor: Colors.white,
-                        child: CircleAvatar(
-                          radius: 46,
-                          backgroundColor: primaryBlue.withOpacity(0.1),
-                          child: Text(
-                            widget.customer.name.isNotEmpty
-                                ? widget.customer.name[0].toUpperCase()
-                                : '?',
-                            style: const TextStyle(
-                              fontSize: 32,
-                              fontWeight: FontWeight.bold,
-                              color: primaryBlue,
+                ],
+                flexibleSpace: FlexibleSpaceBar(
+                  background: Container(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFF3F51B5), Color(0xFF5C6BC0)],
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const SizedBox(height: 50),
+                        Hero(
+                          tag: 'avatar_${widget.customer.id}',
+                          child: CircleAvatar(
+                            radius: 50,
+                            backgroundColor: Colors.white,
+                            child: CircleAvatar(
+                              radius: 46,
+                              backgroundColor: primaryBlue.withOpacity(0.1),
+                              child: Text(
+                                widget.customer.name.isNotEmpty
+                                    ? widget.customer.name[0].toUpperCase()
+                                    : '?',
+                                style: const TextStyle(
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.bold,
+                                  color: primaryBlue,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 10),
+                        Text(
+                          widget.customer.name,
+                          style: const TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text(
+                          "ID: ${widget.customer.id}",
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      widget.customer.name,
-                      style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Text(
-                      "ID: ${widget.customer.id}",
-                      style: const TextStyle(color: Colors.white70),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          SliverToBoxAdapter(
-            child: FadeTransition(
-              opacity: _fadeAnim,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, 0.1),
-                  end: Offset.zero,
-                ).animate(_fadeAnim),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    children: [
-                      _buildInfoCard(),
-                      const SizedBox(height: 20),
-                      _buildRechargeCard(options),
-                      const SizedBox(height: 20),
-                      _buildActions(context),
-                      const SizedBox(height: 40),
-                    ],
                   ),
                 ),
               ),
-            ),
+
+              SliverToBoxAdapter(
+                child: FadeTransition(
+                  opacity: _fadeAnim,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0, 0.1),
+                      end: Offset.zero,
+                    ).animate(_fadeAnim),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Column(
+                        children: [
+                          _buildInfoCard(),
+                          const SizedBox(height: 20),
+                          _buildRechargeCard(options),
+                          const SizedBox(height: 20),
+                          _buildActions(context),
+                          const SizedBox(height: 40),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
+          if (_isDeleting)
+            Container(
+              color: Colors.black54,
+              child: const Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            ),
         ],
       ),
     );
@@ -1439,39 +1446,33 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () async {
               if (p.text == widget.currentUser.password) {
-                // 1. Close Password Dialog
+                // 1. Hide Keyboard First to prevent layout jumps/black screen
+                FocusScope.of(context).unfocus();
+
+                // 2. Close Password Dialog
                 Navigator.pop(passwordDialogCtx);
 
-                // 2. Show Persistent Loading Dialog
-                showDialog(
-                  context: context,
-                  barrierDismissible: false,
-                  builder: (loadingCtx) =>
-                      const Center(child: CircularProgressIndicator()),
-                );
+                // 3. Small delay to let keyboard animate out
+                await Future.delayed(const Duration(milliseconds: 300));
+
+                // 4. Set Loading State (Overlay appears)
+                setState(() => _isDeleting = true);
 
                 try {
-                  // 3. Perform Delete Async
+                  // 5. Perform Delete Async
                   await widget.onDelete(widget.customer.id);
 
-                  // 4. Close Loading Dialog
-                  if (mounted && Navigator.canPop(context)) {
-                    Navigator.pop(context);
-                  }
+                  // 6. Artificial delay to ensure UI is stable and user sees feedback
+                  await Future.delayed(const Duration(milliseconds: 500));
 
-                  // 5. Close Profile Page with Success
+                  // 7. Close Profile Page with Success
                   if (mounted) {
                     Navigator.pop(context, true);
                   }
                 } catch (e) {
                   // Error Handling
-                  // Close Loading Dialog first
-                  if (mounted && Navigator.canPop(context)) {
-                    Navigator.pop(context);
-                  }
-
-                  // Show Error Snack
                   if (mounted) {
+                    setState(() => _isDeleting = false);
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text("Delete Failed: $e"),
