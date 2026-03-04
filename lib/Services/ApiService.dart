@@ -476,6 +476,24 @@ class ApiService {
     // Use numeric check for balance, rent, etc.
 
     checkNumeric('rent', oldData.rent, newData.rent);
+    checkNumeric('balance', oldData.balance, newData.balance);
+
+    // Check if History changed (e.g. paying a bill or adding a manual Credit/Debit)
+    String getCleanHistoryStr(List<dynamic> historyList) {
+      // We only care if Paid/Completed history changed (Pending is auto-generated)
+      var paidOnly = historyList
+          .where((item) => item['status'] != 'Pending')
+          .toList();
+      return json.encode(paidOnly);
+    }
+
+    if (getCleanHistoryStr(oldData.history) !=
+        getCleanHistoryStr(newData.history)) {
+      changes['history'] = {
+        'from': 'previous_history',
+        'to': 'updated_history',
+      };
+    }
 
     checkStrict('status', oldData.status, newData.status);
     checkStrict('rentStartDate', oldData.rentStartDate, newData.rentStartDate);

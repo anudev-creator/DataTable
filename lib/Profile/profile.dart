@@ -199,15 +199,10 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     }
 
     // VALIDATION: Prevent Overpayment (Payment > Balance)
-    // Only applies to Credit/Payment, not Debit/Charges
     if (_paymentType != null &&
         (_paymentType!.startsWith("Add Balance (Credit)") ||
             _paymentType!.startsWith("Pay Due"))) {
       double currentBalance = double.tryParse(widget.customer.balance) ?? 0.0;
-
-      // If balance is negative (User has credit), they shouldn't be paying more?
-      // Usually positive balance = Debt.
-      // If Debt is 300, Payment 301 is blocked.
 
       if (amountVal > currentBalance) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -281,30 +276,26 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     setState(() {
       if (_paymentType != null &&
           _paymentType!.startsWith("Add Balance (Credit)")) {
-        // Decoupled Balance Payment Logic
-        // Just add a new entry. BillingLogic will handle the subtraction.
+        // Credit (Payment): Decreases Debt. Stored as POSITIVE value.
         widget.customer.history.add({
           'date': todayStr,
           'paid_on': todayStr,
           'amount': finalAmount,
           'plan': 'Balance', // Special flag
           'status': txnId,
-          'particulars': 'Manual Bill',
+          'particulars': 'Balance Added',
           'isDue': false,
         });
-
-        // We do NOT clear due items anymore. They remain as "Due" in history,
-        // but the balance calculation will subtract this payment from the total.
       } else if (_paymentType != null &&
           _paymentType!.startsWith("Add Charge (Debit)")) {
-        // Debit (Charge): Increases Balance. Stored as NEGATIVE.
+        // Debit (Charge Adds Debt): Stored as NEGATIVE value.
         widget.customer.history.add({
           'date': todayStr,
           'paid_on': todayStr,
           'amount': "-$finalAmount",
           'plan': 'Balance',
           'status': txnId,
-          'particulars': 'Manual Bill',
+          'particulars': 'Charge Added',
           'isDue': false,
         });
       } else if (_paymentType != null && _paymentType!.startsWith("Pay Due")) {

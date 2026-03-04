@@ -1,11 +1,14 @@
 import 'package:datatable/Services/LanguageProvider.dart';
 import 'package:datatable/Login/login.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'; // add this
 import 'package:google_fonts/google_fonts.dart';
-// import 'package:provider/provider.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Lock screen rotation to portrait
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
 
   runApp(
     AnimatedBuilder(
