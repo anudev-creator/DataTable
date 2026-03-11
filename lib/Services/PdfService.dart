@@ -13,101 +13,171 @@ class PdfService {
     final pdf = pw.Document();
 
     pdf.addPage(
-      pw.Page(
+      pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         build: (pw.Context context) {
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Header(
-                level: 0,
-                child: pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                  children: [
-                    pw.Text(
-                      'Payment Receipt',
+          return [
+            // Header
+            pw.Header(
+              level: 0,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Center(
+                    child: pw.Text(
+                      'Media Communication Villiappally',
                       style: pw.TextStyle(
                         fontSize: 24,
                         fontWeight: pw.FontWeight.bold,
+                        color: PdfColors.blue900,
                       ),
                     ),
-                    pw.Text(
-                      'Date: $date',
-                      style: const pw.TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              pw.SizedBox(height: 20),
-              pw.Divider(),
-              pw.SizedBox(height: 20),
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Text(
-                    'Customer:',
-                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
                   ),
-                  pw.Text(customer.name),
+                  pw.SizedBox(height: 10),
+                  pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text(
+                        'Payment Receipt',
+                        style: pw.TextStyle(
+                          fontSize: 20,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                      pw.Text(
+                        'Date: $date',
+                        style: const pw.TextStyle(fontSize: 12),
+                      ),
+                    ],
+                  ),
                 ],
               ),
-              pw.SizedBox(height: 5),
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Text(
-                    'Customer ID:',
-                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                  ),
-                  pw.Text(customer.id),
-                ],
+            ),
+            pw.SizedBox(height: 20),
+
+            // Customer Details Container
+            pw.Container(
+              padding: const pw.EdgeInsets.all(15),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.grey100,
+                border: pw.Border.all(color: PdfColors.blue900, width: 1),
+                borderRadius: pw.BorderRadius.circular(8),
               ),
-              pw.SizedBox(height: 5),
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Text(
-                    'Transaction ID:',
-                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                  ),
-                  pw.Text(txnId),
-                ],
-              ),
-              pw.SizedBox(height: 20),
-              pw.Divider(),
-              pw.SizedBox(height: 20),
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                children: [
-                  pw.Text(
-                    'Amount Paid',
+                    'Customer Information',
                     style: pw.TextStyle(
-                      fontSize: 18,
                       fontWeight: pw.FontWeight.bold,
+                      fontSize: 16,
                     ),
+                  ),
+                  pw.SizedBox(height: 10),
+                  _buildDetailRow('Customer Name', customer.name, true),
+                  _buildDetailRow('Customer ID', customer.id, false),
+                  _buildDetailRow('Location', customer.location, false),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 20),
+
+            // Billing Summary Container
+            pw.Container(
+              padding: const pw.EdgeInsets.all(15),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.grey300),
+                borderRadius: pw.BorderRadius.circular(8),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'Billing Summary (Current Cycle)',
+                    style: pw.TextStyle(
+                      fontWeight: pw.FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  pw.SizedBox(height: 10),
+                  _buildDetailRow(
+                    'Old Balance',
+                    'INR ${double.tryParse(customer.balance)?.toStringAsFixed(0) ?? "0"}',
+                    false,
+                  ),
+                  _buildDetailRow('Rent Amount', 'INR ${customer.rent}', false),
+                  _buildDetailRow(
+                    'Paid Amount (Total)',
+                    'INR ${double.tryParse(customer.extraDetails['paidAmount']?.toString() ?? "0")?.toStringAsFixed(0) ?? "0"}',
+                    false,
+                  ),
+                  pw.Divider(),
+                  _buildDetailRow(
+                    'Current Balance',
+                    'INR ${double.tryParse(customer.extraDetails['totalAmount']?.toString() ?? "0")?.toStringAsFixed(0) ?? "0"}',
+                    true,
+                  ),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 20),
+
+            // Current Payment Highlight
+            pw.Container(
+              padding: const pw.EdgeInsets.all(20),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.green50,
+                borderRadius: pw.BorderRadius.circular(10),
+                border: pw.Border.all(color: PdfColors.green400),
+              ),
+              child: pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'Payment Processed',
+                        style: pw.TextStyle(
+                          fontSize: 16,
+                          color: PdfColors.green800,
+                        ),
+                      ),
+                      pw.SizedBox(height: 4),
+                      pw.Text(
+                        'Txn ID: $txnId',
+                        style: pw.TextStyle(
+                          fontSize: 12,
+                          color: PdfColors.grey700,
+                        ),
+                      ),
+                    ],
                   ),
                   pw.Text(
                     'INR $amount',
                     style: pw.TextStyle(
-                      fontSize: 18,
+                      fontSize: 24,
                       fontWeight: pw.FontWeight.bold,
-                      color: PdfColors.green,
+                      color: PdfColors.green800,
                     ),
                   ),
                 ],
               ),
-              pw.SizedBox(height: 40),
-              pw.Center(
-                child: pw.Text(
-                  'Thank you for your business!',
-                  style: const pw.TextStyle(
-                    fontSize: 14,
-                    color: PdfColors.grey,
-                  ),
+            ),
+            pw.SizedBox(height: 40),
+
+            // Footer
+            pw.Center(
+              child: pw.Text(
+                'Thank you for your Support!',
+                style: pw.TextStyle(
+                  fontSize: 16,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.blueGrey600,
                 ),
               ),
-            ],
-          );
+            ),
+          ];
         },
       ),
     );
@@ -175,18 +245,10 @@ class PdfService {
                 children: [
                   _buildDetailRow('Name', customer.name, true),
                   _buildDetailRow('Customer ID', customer.id, false),
-                  _buildDetailRow(
-                    'Post No',
-                    customer.postNo, // Field
-                    false,
-                  ),
-                  _buildDetailRow(
-                    'Location',
-                    customer.location, // Field
-                    false,
-                  ),
+                  _buildDetailRow('Location', customer.location, false),
                   _buildDetailRow('Mobile', customer.phones.join(", "), false),
                   _buildDetailRow('Address', customer.address, false),
+                  _buildDetailRow('Post No', customer.postNo, false),
                   _buildDetailRow('Signals', customer.signal, false),
                   _buildDetailRow('Mac Address', customer.macAddress, false),
                   _buildDetailRow(
@@ -199,6 +261,47 @@ class PdfService {
               ),
             ),
             pw.SizedBox(height: 20),
+
+            // Billing Summary
+            pw.Container(
+              padding: const pw.EdgeInsets.all(10),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.grey300),
+                borderRadius: pw.BorderRadius.circular(5),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'Billing Summary',
+                    style: pw.TextStyle(
+                      fontWeight: pw.FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  pw.SizedBox(height: 10),
+                  _buildDetailRow(
+                    'Old Balance',
+                    'INR ${double.tryParse(customer.balance)?.toStringAsFixed(0) ?? "0"}',
+                    false,
+                  ),
+                  _buildDetailRow('Rent Amount', 'INR ${customer.rent}', false),
+                  _buildDetailRow(
+                    'Paid Amount',
+                    'INR ${double.tryParse(customer.extraDetails['paidAmount']?.toString() ?? "0")?.toStringAsFixed(0) ?? "0"}',
+                    false,
+                  ),
+                  pw.Divider(),
+                  _buildDetailRow(
+                    'Current Balance',
+                    'INR ${double.tryParse(customer.extraDetails['totalAmount']?.toString() ?? "0")?.toStringAsFixed(0) ?? "0"}',
+                    true,
+                  ),
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 20),
+
             pw.Text(
               "Transaction History",
               style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 18),

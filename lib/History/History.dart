@@ -138,10 +138,10 @@ class _HistoryPageState extends State<HistoryPage> {
                         textColor = Colors.deepOrange;
                         subTitleColor = Colors.deepOrange;
                       } else if (isDebit) {
-                        // Manual Charge / Debit -> Red
+                        // Manual Charge / Debit -> Dark Red
                         cardColor = Colors.red.shade50;
-                        textColor = Colors.red;
-                        subTitleColor = Colors.red;
+                        textColor = Colors.red.shade900; // Dark red
+                        subTitleColor = Colors.red.shade900;
                       }
 
                       String plan = item['plan']?.toString() ?? '';
@@ -158,12 +158,12 @@ class _HistoryPageState extends State<HistoryPage> {
                           subtitle: TranslatableText(
                             isPending
                                 ? (isDue
-                                      ? "⚠️ Payment Due"
+                                      ? "⚠️ Old Balance"
                                       : "📅 Upcoming Bill")
                                 : (isOldRent
                                       ? "⚠️ Old Rent Due"
                                       : (isDebit
-                                            ? "⚠️ Charge Added"
+                                            ? "⚠️ Old Balance"
                                             : (isBalanceCredit
                                                   ? "Balance Added"
                                                   : "Paid: ${item['status']}"))),

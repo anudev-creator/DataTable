@@ -1,4 +1,4 @@
-﻿import 'dart:math';
+import 'dart:math';
 
 import 'package:datatable/Data/Data.dart';
 import 'package:datatable/Data/TableslistData.dart';
@@ -79,8 +79,30 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   void _refreshPageLogic() {
     setState(() {
       BillingLogic.updateBills(widget.customer, DateTime.now());
-      double totalDue = double.tryParse(widget.customer.balance) ?? 0.0;
-      _totalBalanceDisplay = totalDue;
+      double oldBalance =
+          double.tryParse(
+            widget.customer.balance.replaceAll(RegExp(r'[^\d.-]'), ''),
+          ) ??
+          0.0;
+      double currentRent =
+          double.tryParse(
+            widget.customer.rent.replaceAll(RegExp(r'[^\d.]'), ''),
+          ) ??
+          0.0;
+      double paidAmount =
+          double.tryParse(
+            widget.customer.extraDetails['paidAmount']?.toString() ?? "",
+          ) ??
+          0.0;
+
+      // Properly allow fallback if totalAmount is missing from extraDetails
+      double? parsedTotal = double.tryParse(
+        widget.customer.extraDetails['totalAmount']?.toString() ?? "",
+      );
+
+      _totalBalanceDisplay =
+          parsedTotal ?? (oldBalance + currentRent - paidAmount);
+
       _currentStatusDisplay = widget.customer.status;
       _determinePaymentDropdownOptions();
     });
@@ -92,56 +114,17 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     _paymentOptions = [];
 
     // 1. Add Balance/Credit
-    _paymentOptions.add("Add Balance (Credit)");
+    _paymentOptions.add("Old Balance");
 
     // 2. Add Charge/Debit
-    _paymentOptions.add("Add Charge (Debit)");
-
-    // 3. Latest Pending Bill Option
-    if (widget.customer.history.isNotEmpty) {
-      // Create a sorted copy of history to find the absolute latest active event
-      var activeHistory = widget.customer.history.where((e) {
-        return e['isDue'] == true || e['status'] != 'Pending';
-      }).toList();
-
-      activeHistory.sort(
-        (a, b) =>
-            DateTime.parse(b['date']).compareTo(DateTime.parse(a['date'])),
-      );
-
-      // Find absolute latest *DUE* bill, ignoring newer payments/credits
-      var latestDueBill = activeHistory.firstWhere(
-        (e) => e['isDue'] == true,
-        orElse: () => {},
-      );
-
-      if (latestDueBill.isNotEmpty) {
-        var absoluteLatest = latestDueBill;
-
-        if (absoluteLatest['isDue'] == true) {
-          final billDate = DateTime.parse(absoluteLatest['date']);
-          final now = DateTime.now();
-          // Filter: Show only if it is the current month's bill
-          if (billDate.year == now.year && billDate.month == now.month) {
-            _paymentOptions.add(
-              "Pay Due: ${absoluteLatest['date']} (\u20B9${absoluteLatest['amount']})",
-            );
-          }
-        }
-      }
-    }
+    _paymentOptions.add("Payment");
 
     // Set initial selection logic
     if (_paymentType == null || !_paymentOptions.contains(_paymentType)) {
-      // Priority: Pay Due -> Add Balance
-      if (_paymentOptions.any((e) => e.startsWith("Pay Due"))) {
-        _paymentType = _paymentOptions.firstWhere(
-          (e) => e.startsWith("Pay Due"),
-        );
-      } else {
-        _paymentType =
-            _paymentOptions.first; // Default to first available (Add Balance)
-      }
+      _paymentType = _paymentOptions.firstWhere(
+        (e) => e == "Payment",
+        orElse: () => _paymentOptions.first,
+      );
     }
 
     _updateSelectedAmount();
@@ -150,20 +133,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
   void _updateSelectedAmount() {
     if (_paymentType == null) return;
 
-    if (_paymentType!.startsWith("Pay Due")) {
-      try {
-        final dueRecord = widget.customer.history.firstWhere(
-          (e) => e['isDue'] == true && _paymentType!.contains(e['date']),
-          orElse: () => {},
-        );
-        if (dueRecord.isNotEmpty) {
-          _selectedAmount = dueRecord['amount'].toString();
-        }
-      } catch (e) {
-        _selectedAmount = "100";
-      }
-    } else if (_paymentType!.startsWith("Add Balance (Credit)") ||
-        _paymentType!.startsWith("Add Charge (Debit)")) {
+    if (_paymentType!.startsWith("Old Balance") ||
+        _paymentType!.startsWith("Payment")) {
       _selectedAmount = "";
       _customAmountCtrl.text = ""; // Start empty as requested
     } else if (_paymentType == "New Plan") {
@@ -179,8 +150,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     // Capture the amount for confirmation
     String finalAmount = _selectedAmount ?? "0";
     if (_paymentType != null &&
-        (_paymentType!.startsWith("Add Balance (Credit)") ||
-            _paymentType!.startsWith("Add Charge (Debit)") ||
+        (_paymentType!.startsWith("Old Balance") ||
+            _paymentType!.startsWith("Payment") ||
             _paymentType == "New Plan")) {
       double val = double.tryParse(_customAmountCtrl.text) ?? 0.0;
       finalAmount = val.toStringAsFixed(0);
@@ -198,17 +169,17 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
       return;
     }
 
-    // VALIDATION: Prevent Overpayment (Payment > Balance)
+    // VALIDATION: Prevent Overpayment (Payment > Total Balance)
     if (_paymentType != null &&
-        (_paymentType!.startsWith("Add Balance (Credit)") ||
+        (_paymentType!.startsWith("Payment") ||
             _paymentType!.startsWith("Pay Due"))) {
-      double currentBalance = double.tryParse(widget.customer.balance) ?? 0.0;
+      double maxAllowedPayment = _totalBalanceDisplay;
 
-      if (amountVal > currentBalance) {
+      if (amountVal > maxAllowedPayment) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              "Payment amount (\u20B9$finalAmount) cannot exceed Total Due (\u20B9$currentBalance)",
+              "Payment amount (\u20B9$finalAmount) cannot exceed Total Due (\u20B9$maxAllowedPayment)",
             ),
             backgroundColor: Colors.red,
           ),
@@ -264,8 +235,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     // Capture the amount strictly before any resets
     String finalAmount = _selectedAmount ?? "0";
     if (_paymentType != null &&
-        (_paymentType!.startsWith("Add Balance (Credit)") ||
-            _paymentType!.startsWith("Add Charge (Debit)"))) {
+        (_paymentType!.startsWith("Old Balance") ||
+            _paymentType!.startsWith("Payment"))) {
       double val = double.tryParse(_customAmountCtrl.text) ?? 0.0;
       finalAmount = val.toStringAsFixed(0);
     }
@@ -274,8 +245,7 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     final oldCustomer = widget.customer.copy();
 
     setState(() {
-      if (_paymentType != null &&
-          _paymentType!.startsWith("Add Balance (Credit)")) {
+      if (_paymentType != null && _paymentType!.startsWith("Payment")) {
         // Credit (Payment): Decreases Debt. Stored as POSITIVE value.
         widget.customer.history.add({
           'date': todayStr,
@@ -283,11 +253,11 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           'amount': finalAmount,
           'plan': 'Balance', // Special flag
           'status': txnId,
-          'particulars': 'Balance Added',
+          'particulars': 'Payment Added',
           'isDue': false,
         });
       } else if (_paymentType != null &&
-          _paymentType!.startsWith("Add Charge (Debit)")) {
+          _paymentType!.startsWith("Old Balance")) {
         // Debit (Charge Adds Debt): Stored as NEGATIVE value.
         widget.customer.history.add({
           'date': todayStr,
@@ -295,20 +265,9 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           'amount': "-$finalAmount",
           'plan': 'Balance',
           'status': txnId,
-          'particulars': 'Charge Added',
+          'particulars': 'Old Balance Added',
           'isDue': false,
         });
-      } else if (_paymentType != null && _paymentType!.startsWith("Pay Due")) {
-        String targetDate = _paymentType!.split(": ")[1].split(" (")[0];
-        int index = widget.customer.history.indexWhere(
-          (e) => e['date'] == targetDate,
-        );
-
-        if (index != -1) {
-          widget.customer.history[index]['status'] = txnId;
-          widget.customer.history[index]['paid_on'] = todayStr;
-          widget.customer.history[index]['isDue'] = false;
-        }
       }
       _refreshPageLogic();
     });
@@ -335,7 +294,9 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
 
       if (mounted) {
         setState(() => _isProcessing = false);
-        _showSuccessPopup(txnId, todayStr, finalAmount);
+        bool isPayment =
+            _paymentType != null && _paymentType!.startsWith("Payment");
+        _showSuccessPopup(txnId, todayStr, finalAmount, showPrint: isPayment);
       }
     } catch (e) {
       print("Save Failed: $e");
@@ -492,10 +453,13 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                       .toString();
                   bool periodChanged = rentPeriodCtrl.text != currentPeriodStr;
 
+                  bool rechargeDayChanged =
+                      tempRechargeDay != widget.customer.rechargeDay;
+
                   // --- RESTORED BUSINESS LOGIC START ---
                   try {
-                    if (rentChanged || periodChanged) {
-                      // Rent or Period has changed.
+                    if (rentChanged || periodChanged || rechargeDayChanged) {
+                      // Rent, Period, or Recharge Day has changed.
                       // 1. Capture Past Dues (at OLD Rent rate using CURRENT model state)
                       final DateTime now = DateTime.now();
                       final DateTime todayDate = DateTime(
@@ -503,8 +467,6 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                         now.month,
                         now.day,
                       );
-                      String todayStr =
-                          "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
 
                       // List to hold new debit entries so we don't modify list while iterating (though map is safe)
                       List<Map<String, dynamic>> pastDueEntries = [];
@@ -517,10 +479,9 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                             // Only save if it's strictly in the past (before today)
                             if (itemDate.isBefore(todayDate)) {
                               pastDueEntries.add({
-                                'date':
-                                    item['date'], // Keep original due date for history sorting
+                                'date': item['date'], // Keep original due date
                                 'paid_on':
-                                    todayStr, // Transaction happened today
+                                    item['date'], // Set paid_on to original due date to anchor it permanently
                                 'amount': "-${item['amount']}", // Debit
                                 'plan': 'Balance',
                                 'status': 'Old Rent Due', // Descriptive status
@@ -606,7 +567,12 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                       bool periodChanged =
                           newRentPeriod != widget.customer.rentPeriod;
 
-                      if (rentChanged || (periodChanged && !isCable)) {
+                      bool rechargeDayChanged =
+                          tempRechargeDay != widget.customer.rechargeDay;
+
+                      if (rentChanged ||
+                          (periodChanged && !isCable) ||
+                          rechargeDayChanged) {
                         final now = DateTime.now();
                         String todayStr =
                             "${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}";
@@ -679,9 +645,9 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
                     await widget.onUpdate();
                     print("DEBUG: widget.onUpdate returned");
 
+                    // Safe pop after async gaps
                     if (context.mounted) {
-                      print("DEBUG: Popping Dialog");
-                      Navigator.of(ctx).pop(); // Pop Modal using ctx
+                      Navigator.of(context).pop();
                     }
                   } catch (e) {
                     print("ERROR during Save: $e");
@@ -922,8 +888,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
           ),
           child:
               _paymentType != null &&
-                  (_paymentType!.startsWith("Add Balance (Credit)") ||
-                      _paymentType!.startsWith("Add Charge (Debit)") ||
+                  (_paymentType!.startsWith("Old Balance") ||
+                      _paymentType!.startsWith("Payment") ||
                       _paymentType == "New Plan")
               ? TextField(
                   controller: _customAmountCtrl,
@@ -1014,8 +980,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             child: Divider(),
           ),
           _infoRow(
-            "Total Due",
-            "\u20B9${_totalBalanceDisplay.toStringAsFixed(0)}",
+            "Old balance",
+            "\u20B9${max<double>(0.0, double.tryParse(widget.customer.balance) ?? 0.0).toStringAsFixed(0)}",
             true,
           ),
           const Padding(
@@ -1023,6 +989,23 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             child: Divider(),
           ),
           _infoRow("Rent Amount", "\u20B9${widget.customer.rent}"),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(),
+          ),
+          _infoRow(
+            "Paid Amount",
+            "\u20B9${double.tryParse(widget.customer.extraDetails['paidAmount']?.toString() ?? "0")?.toStringAsFixed(0) ?? '0'}",
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(),
+          ),
+          _infoRow(
+            "Balance",
+            "\u20B9${_totalBalanceDisplay.toStringAsFixed(0)}",
+            true,
+          ),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
             child: Divider(),
@@ -1057,7 +1040,12 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
     ),
   );
 
-  void _showSuccessPopup(String txnId, String dateStr, String amount) {
+  void _showSuccessPopup(
+    String txnId,
+    String dateStr,
+    String amount, {
+    bool showPrint = true,
+  }) {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -1084,21 +1072,23 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
             const SizedBox(height: 24),
             Row(
               children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      PdfService.generateAndPrintReceipt(
-                        customer: widget.customer,
-                        txnId: txnId,
-                        date: dateStr,
-                        amount: amount,
-                      );
-                    },
-                    icon: const Icon(Icons.print),
-                    label: const TranslatableText("Print"),
+                if (showPrint) ...[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        PdfService.generateAndPrintReceipt(
+                          customer: widget.customer,
+                          txnId: txnId,
+                          date: dateStr,
+                          amount: amount,
+                        );
+                      },
+                      icon: const Icon(Icons.print),
+                      label: const TranslatableText("Print"),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: ElevatedButton.icon(
                     onPressed: () => Navigator.pop(ctx),
@@ -1237,6 +1227,14 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
 
   Widget _infoRow(String l, String v, [bool s = false]) {
     Color valColor = Colors.black;
+
+    // Apply specific colors based on the row label
+    if (l == "Old balance") {
+      valColor = Colors.red;
+    } else if (l == "Rent Amount") {
+      valColor = Colors.orange.shade600;
+    }
+
     if (s) {
       if (l == "Status") {
         if (v == "Pending")
@@ -1246,6 +1244,8 @@ class _CustomerDetailPageState extends State<CustomerDetailPage>
         else
           valColor = Colors.black; // Completed
       } else if (l == "Total Due" && v != "\u20B90") {
+        valColor = Colors.red;
+      } else if (l == "Balance" && v != "\u20B90") {
         valColor = Colors.red;
       }
     }

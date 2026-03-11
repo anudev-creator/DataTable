@@ -21,8 +21,9 @@ class TableConfig {
     TableColumn(label: 'Post No', key: 'postNo'),
     TableColumn(label: 'Mac Address', key: 'macAddress'),
     TableColumn(label: 'Signal', key: 'signal'),
+    TableColumn(label: 'Old Balance', key: 'balance'),
     TableColumn(label: 'Rent', key: 'rent'),
-    TableColumn(label: 'Balance', key: 'balance'),
+    TableColumn(label: 'Balance', key: 'total'),
     TableColumn(label: 'Status', key: 'status'),
   ];
 }

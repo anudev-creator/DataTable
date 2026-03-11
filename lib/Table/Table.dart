@@ -58,6 +58,10 @@ class _TableDetailPageState extends State<TableDetailPage>
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
 
+  // Scroll Controllers for Desktop Table
+  final ScrollController _horizontalScrollController = ScrollController();
+  final ScrollController _verticalScrollController = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -87,6 +91,8 @@ class _TableDetailPageState extends State<TableDetailPage>
   @override
   void dispose() {
     _animController.dispose();
+    _horizontalScrollController.dispose();
+    _verticalScrollController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -829,6 +835,15 @@ class _TableDetailPageState extends State<TableDetailPage>
           case 'balance':
             value = c.balance;
             break;
+          case 'rent':
+            value = c.rent;
+            break;
+          case 'total':
+            value =
+                ((double.tryParse(c.balance) ?? 0.0) +
+                        (double.tryParse(c.rent) ?? 0.0))
+                    .toStringAsFixed(0);
+            break;
           case 'status':
             value = c.status;
             break;
@@ -1263,16 +1278,31 @@ class _TableDetailPageState extends State<TableDetailPage>
                     // Filter/Sort Controls
                     if (isMobile)
                       // Mobile: Show Filter Icon
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: IconButton(
-                          icon: const Icon(
-                            Icons.tune,
-                            color: Color(0xFF3F51B5),
+                      Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: IconButton(
+                              icon: const Icon(
+                                Icons.view_column,
+                                color: Color(0xFF3F51B5),
+                              ),
+                              onPressed: _showColumnVisibilitySheet,
+                              tooltip: "View Columns",
+                            ),
                           ),
-                          onPressed: _showFilterSheet,
-                          tooltip: "Filter & Sort",
-                        ),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: IconButton(
+                              icon: const Icon(
+                                Icons.tune,
+                                color: Color(0xFF3F51B5),
+                              ),
+                              onPressed: _showFilterSheet,
+                              tooltip: "Filter & Sort",
+                            ),
+                          ),
+                        ],
                       )
                     else
                       // Desktop: Show Inline Controls with better spacing
@@ -1284,6 +1314,15 @@ class _TableDetailPageState extends State<TableDetailPage>
                             color: Colors.grey.shade300,
                             margin: const EdgeInsets.symmetric(horizontal: 16),
                           ),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.view_column,
+                              color: Color(0xFF3F51B5),
+                            ),
+                            onPressed: _showColumnVisibilitySheet,
+                            tooltip: "View Columns",
+                          ),
+                          const SizedBox(width: 8),
                           _buildSortButton(),
                           const SizedBox(width: 8),
                           _buildLocationFilter(),
@@ -1446,6 +1485,103 @@ class _TableDetailPageState extends State<TableDetailPage>
           _sortBalanceHighToLow = null;
       }),
       tooltip: "Sort by Balance",
+    );
+  }
+
+  void _showColumnVisibilitySheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return Container(
+              padding: const EdgeInsets.all(24),
+              height: MediaQuery.of(context).size.height * 0.8,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        "Visible Columns",
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF3F51B5),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          setState(() {
+                            // Reset to default TableConfig columns
+                            _visibleColumnKeys = TableConfig.columns
+                                .map((c) => c.key)
+                                .toSet();
+                          });
+                          FileStorageService.write(
+                            "${widget.table.id}_visible_columns_v2",
+                            json.encode(_visibleColumnKeys.toList()),
+                          );
+                          setSheetState(() {});
+                        },
+                        child: const Text("Reset Default"),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    "Select the columns you want to display in the table. "
+                    "This setting is saved automatically.",
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                  const SizedBox(height: 20),
+                  Expanded(
+                    child: ListView(
+                      children: TableConfig.columns.map((col) {
+                        final isVisible = _visibleColumnKeys.contains(col.key);
+                        return CheckboxListTile(
+                          title: TranslatableText(col.label),
+                          value: isVisible,
+                          activeColor: const Color(0xFF3F51B5),
+                          onChanged: (bool? value) {
+                            if (value == null) return;
+                            setState(() {
+                              if (value) {
+                                _visibleColumnKeys.add(col.key);
+                              } else {
+                                // Ensure at least one column remains visible
+                                if (_visibleColumnKeys.length > 1) {
+                                  _visibleColumnKeys.remove(col.key);
+                                } else {
+                                  _showSnack(
+                                    "At least one column must be visible",
+                                  );
+                                  return;
+                                }
+                              }
+                            });
+                            // Save preference
+                            FileStorageService.write(
+                              "${widget.table.id}_visible_columns_v2",
+                              json.encode(_visibleColumnKeys.toList()),
+                            );
+                            setSheetState(() {});
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1752,178 +1888,211 @@ class _TableDetailPageState extends State<TableDetailPage>
         .where((col) => _visibleColumnKeys.contains(col.key))
         .toList();
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SingleChildScrollView(
-        child: DataTable(
-          showCheckboxColumn: _isSelectionMode,
-          headingRowColor: MaterialStateProperty.all(const Color(0xFFE0E0E0)),
-          headingTextStyle: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Colors.black87,
-            fontSize: 14,
-          ),
-          dataRowMinHeight: 50,
-          dataRowMaxHeight: 60,
-          columns: [
-            const DataColumn(label: Text('No.')),
-            ...visibleColumns.map(
-              (col) => DataColumn(label: TranslatableText(col.label)),
-            ),
-            const DataColumn(label: Text('')), // Arrow
-          ],
-          rows: _filteredCustomers.asMap().entries.map((entry) {
-            final int index = entry.key;
-            final cust = entry.value;
-            final isSelected = _selectedIds.contains(cust.id);
-            return DataRow(
-              color: MaterialStateProperty.resolveWith<Color?>((
-                Set<MaterialState> states,
-              ) {
-                double balance = double.tryParse(cust.balance) ?? 0.0;
-                if (cust.status == "Pending" || balance > 0) {
-                  return Colors.red.withOpacity(0.2);
-                } else {
-                  return Colors.green.withOpacity(0.1);
-                }
-              }),
-              selected: isSelected,
-              onSelectChanged: (bool? selected) async {
-                if (_isSelectionMode) {
-                  setState(() {
-                    if (selected == true)
-                      _selectedIds.add(cust.id);
-                    else
-                      _selectedIds.remove(cust.id);
-                  });
-                } else {
-                  final result = await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => CustomerDetailPage(
-                        customer: cust,
-                        currentUser: widget.table,
-                        onUpdate: () async {
-                          setState(() {});
-                        },
-                        onDelete: (id) async {
-                          await ApiService.deleteCustomer(id);
-                          // Navigator logic handled by pop(true) result below
-                        },
-                      ),
-                    ),
-                  );
-                  if (result == true) {
-                    _loadData();
-                  }
-                  setState(() => _recalculateAllStatuses());
-                }
-              },
-              cells: [
-                DataCell(
-                  Text(
-                    (index + 1).toString().padLeft(2, '0'),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: Colors.grey,
-                    ),
-                  ),
+    return Scrollbar(
+      controller: _horizontalScrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      notificationPredicate: (ScrollNotification notification) =>
+          notification.depth == 1,
+      child: Scrollbar(
+        controller: _verticalScrollController,
+        thumbVisibility: true,
+        trackVisibility: true,
+        notificationPredicate: (ScrollNotification notification) =>
+            notification.depth == 0,
+        child: SingleChildScrollView(
+          controller: _verticalScrollController,
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            controller: _horizontalScrollController,
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              showCheckboxColumn: _isSelectionMode,
+              headingRowColor: MaterialStateProperty.all(
+                const Color(0xFFE0E0E0),
+              ),
+              headingTextStyle: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Colors.black87,
+                fontSize: 14,
+              ),
+              dataRowMinHeight: 50,
+              dataRowMaxHeight: 60,
+              columns: [
+                const DataColumn(label: Text('No.')),
+                ...visibleColumns.map(
+                  (col) => DataColumn(label: TranslatableText(col.label)),
                 ),
-                ...visibleColumns.map((col) {
-                  String value;
-                  if (col.isExtraDetail) {
-                    value = cust.extraDetails[col.key]?.toString() ?? "-";
-                  } else {
-                    switch (col.key) {
-                      case 'id':
-                        value = cust.id;
-                        break;
-                      case 'name':
-                        value = cust.name;
-                        break;
-                      case 'phone':
-                        value = cust.primaryPhone;
-                        break;
-                      case 'address':
-                        value = cust.address;
-                        break;
-                      case 'location':
-                        value = cust.location;
-                        break;
-                      case 'postNo':
-                        value = cust.postNo;
-                        break;
-                      case 'macAddress':
-                        value = cust.macAddress;
-                        break;
-                      case 'signal':
-                        value = cust.signal;
-                        break;
-                      case 'balance':
-                        value = "\u20B9${cust.balance}";
-                        break;
-                      case 'status':
-                        value = cust.status;
-                        break;
-                      default:
-                        value = cust.extraDetails[col.key]?.toString() ?? "";
+                const DataColumn(label: Text('')), // Arrow
+              ],
+              rows: _filteredCustomers.asMap().entries.map((entry) {
+                final int index = entry.key;
+                final cust = entry.value;
+                final isSelected = _selectedIds.contains(cust.id);
+                return DataRow(
+                  color: MaterialStateProperty.resolveWith<Color?>((
+                    Set<MaterialState> states,
+                  ) {
+                    double totalAmt =
+                        double.tryParse(
+                          cust.extraDetails['totalAmount']?.toString() ?? "0",
+                        ) ??
+                        0.0;
+                    if (cust.status == "Pending" || totalAmt > 0) {
+                      return Colors.red.withOpacity(0.2);
+                    } else {
+                      return Colors.green.withOpacity(0.1);
                     }
-                  }
-
-                  // UI POLISH: Show spinner if ID is being generated
-                  if (col.key == 'id' &&
-                      (cust.id.isEmpty || cust.id == "null")) {
-                    return const DataCell(
-                      SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Color(0xFF3F51B5),
+                  }),
+                  selected: isSelected,
+                  onSelectChanged: (bool? selected) async {
+                    if (_isSelectionMode) {
+                      setState(() {
+                        if (selected == true)
+                          _selectedIds.add(cust.id);
+                        else
+                          _selectedIds.remove(cust.id);
+                      });
+                    } else {
+                      final result = await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => CustomerDetailPage(
+                            customer: cust,
+                            currentUser: widget.table,
+                            onUpdate: () async {
+                              setState(() {});
+                            },
+                            onDelete: (id) async {
+                              await ApiService.deleteCustomer(id);
+                              // Navigator logic handled by pop(true) result below
+                            },
+                          ),
                         ),
-                      ),
-                    );
-                  }
-
-                  if (col.key == 'balance') {
-                    return DataCell(
-                      TranslatableText(
-                        value,
-                        style: TextStyle(
-                          color: cust.balance != "0"
-                              ? Colors.red
-                              : Colors.black,
+                      );
+                      if (result == true) {
+                        _loadData();
+                      }
+                      setState(() => _recalculateAllStatuses());
+                    }
+                  },
+                  cells: [
+                    DataCell(
+                      Text(
+                        (index + 1).toString().padLeft(2, '0'),
+                        style: const TextStyle(
                           fontWeight: FontWeight.bold,
+                          color: Colors.grey,
                         ),
-                      ),
-                    );
-                  } else if (col.key == 'status') {
-                    return DataCell(
-                      TranslatableText(
-                        value,
-                        style: TextStyle(
-                          color: (cust.status == "Pending")
-                              ? Colors.red
-                              : Colors.green,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    );
-                  }
-                  return DataCell(
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 200),
-                      child: TranslatableText(
-                        value,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                  );
-                }),
-                const DataCell(Icon(Icons.chevron_right, color: Colors.grey)),
-              ],
-            );
-          }).toList(),
+                    ...visibleColumns.map((col) {
+                      String value;
+                      if (col.isExtraDetail) {
+                        value = cust.extraDetails[col.key]?.toString() ?? "-";
+                      } else {
+                        switch (col.key) {
+                          case 'id':
+                            value = cust.id;
+                            break;
+                          case 'name':
+                            value = cust.name;
+                            break;
+                          case 'phone':
+                            value = cust.primaryPhone;
+                            break;
+                          case 'address':
+                            value = cust.address;
+                            break;
+                          case 'location':
+                            value = cust.location;
+                            break;
+                          case 'postNo':
+                            value = cust.postNo;
+                            break;
+                          case 'macAddress':
+                            value = cust.macAddress;
+                            break;
+                          case 'signal':
+                            value = cust.signal;
+                            break;
+                          case 'balance': // Now labeled as Old Balance
+                            value = "\u20B9${cust.balance}";
+                            break;
+                          case 'rent':
+                            value = "\u20B9${cust.rent}";
+                            break;
+                          case 'total':
+                            value =
+                                "\u20B9${cust.extraDetails['totalAmount']?.toString() ?? '0'}";
+                            break;
+                          case 'status':
+                            value = cust.status;
+                            break;
+                          default:
+                            value =
+                                cust.extraDetails[col.key]?.toString() ?? "";
+                        }
+                      }
+
+                      // UI POLISH: Show spinner if ID is being generated
+                      if (col.key == 'id' &&
+                          (cust.id.isEmpty || cust.id == "null")) {
+                        return const DataCell(
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Color(0xFF3F51B5),
+                            ),
+                          ),
+                        );
+                      }
+
+                      if (col.key == 'balance') {
+                        return DataCell(
+                          TranslatableText(
+                            value,
+                            style: TextStyle(
+                              color: cust.balance != "0"
+                                  ? Colors.red
+                                  : Colors.black,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        );
+                      } else if (col.key == 'status') {
+                        return DataCell(
+                          TranslatableText(
+                            value,
+                            style: TextStyle(
+                              color: (cust.status == "Pending")
+                                  ? Colors.red
+                                  : Colors.green,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        );
+                      }
+                      return DataCell(
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 200),
+                          child: TranslatableText(
+                            value,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      );
+                    }),
+                    const DataCell(
+                      Icon(Icons.chevron_right, color: Colors.grey),
+                    ),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
         ),
       ),
     );
@@ -2066,15 +2235,34 @@ class _TableDetailPageState extends State<TableDetailPage>
                           color: Colors.grey.shade500,
                         ),
                       ),
-                      Text(
-                        "\u20B9${cust.balance}",
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: cust.balance != "0"
-                              ? Colors.red
-                              : Colors.green,
-                        ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            "Old Bal: \u20B9${cust.balance} | Rent: \u20B9${cust.rent}",
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                          Text(
+                            "Total: \u20B9${cust.extraDetails['totalAmount']?.toString() ?? '0'}",
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color:
+                                  (double.tryParse(
+                                            cust.extraDetails['totalAmount']
+                                                    ?.toString() ??
+                                                '0',
+                                          ) ??
+                                          0.0) >
+                                      0
+                                  ? Colors.red
+                                  : Colors.green,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

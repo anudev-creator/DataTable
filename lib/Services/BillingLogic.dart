@@ -79,7 +79,10 @@ class BillingLogic {
   /// 4. Adds the next future/due bill.
   static void updateBills(CustomerModel customer, DateTime systemDate) {
     // 0. Rent Check
-    double rentVal = double.tryParse(customer.rent) ?? 0.0;
+    // Handle currency symbols or empty string safely
+    String cleanRentStr = customer.rent.replaceAll(RegExp(r'[^\d.]'), '');
+    if (cleanRentStr.isEmpty || cleanRentStr == '.') cleanRentStr = '0';
+    double rentVal = double.tryParse(cleanRentStr) ?? 0.0;
     bool hasRent = rentVal > 0;
 
     // Parse Rent Start Date
@@ -134,6 +137,8 @@ class BillingLogic {
       }
     }
 
+    List<Map<String, dynamic>> newHistory = [];
+
     // Helper to check if a manual bill exists for this date (prevents duplicates)
     bool hasManualBill(DateTime targetDate) {
       String targetStr = _formatDate(targetDate);
@@ -150,39 +155,15 @@ class BillingLogic {
       });
     }
 
-    // 2. No Rent (e.g. Inactive or Custom) logic remains... but uses balanceBills correctly now.
-    // If no rent, we clear pending cycle bills and just show balance adjustments.
+    // 2. No Rent (e.g. Inactive or Custom) logic.
+    // Ensure history handles balance bills properly, then fall through to the AI engine.
     if (!hasRent) {
-      customer.history.clear();
-      customer.history.addAll(cycleBills); // Keep paid cycle bills
-      customer.history.addAll(balanceBills); // Keep credits
-
-      // Calculate Balance (Credits only)
-      // Calculate Balance (Credits & Debits)
-      double netSum = 0.0;
-      for (var b in balanceBills) {
-        netSum += double.tryParse(b['amount'].toString()) ?? 0.0;
-      }
-
-      double finalBal = -netSum;
-
-      // Fix Negative Zero (-0) cosmetic issue
-      if (finalBal.abs() < 0.01) finalBal = 0.0;
-
-      customer.balance = finalBal.toStringAsFixed(0);
-
-      // Fix: Update status even if no rent (for manual charges)
-      if (customer.status != 'Hold') {
-        if (finalBal > 0) {
-          customer.status = "Pending";
-        } else {
-          customer.status = "Completed";
-        }
-      }
-      return;
-    }
-
-    if (cycleBills.isEmpty) {
+      newHistory.addAll(cycleBills); // Keep paid cycle bills
+      newHistory.addAll(balanceBills); // Keep credits
+      // Skip the rest of generation since there's no rent, but DO NOT return.
+      // We wrap the rest in an `else` or restructure?
+      // Best to just let it fall through but skip cycle generation.
+    } else if (cycleBills.isEmpty) {
       // Determine Anchor Date: Rent Start Date > Connection Date > Null
       DateTime? anchor;
       if (rentStart != null) {
@@ -311,7 +292,17 @@ class BillingLogic {
               continue;
             }
 
-            if (isFuture) break;
+            if (isFuture) {
+              initialPending.add({
+                'date': nextDueStr,
+                'amount': customer.rent,
+                'plan': 'Standard',
+                'status': 'Pending',
+                'particulars': 'Upcoming Bill',
+                'isDue': false,
+              });
+              break;
+            }
 
             // Prevent Duplicate if Manual Bill exists
             if (hasManualBill(nextDue)) {
@@ -365,57 +356,8 @@ class BillingLogic {
             safety++;
           }
         }
-
-        customer.history.clear();
-        customer.history.addAll(initialPending);
-        customer.history.addAll(balanceBills);
-
-        double pendingSum = 0.0;
-        for (var item in initialPending) {
-          if (item['isDue'] == true) {
-            pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
-          }
-        }
-
-        double balancePaidSum = 0.0;
-        for (var b in balanceBills) {
-          balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
-        }
-
-        double finalBalance = pendingSum - balancePaidSum;
-        customer.balance = finalBalance.toStringAsFixed(0);
-
-        if (customer.status != 'Hold') {
-          if (finalBalance > 0) {
-            customer.status = "Pending";
-          } else {
-            customer.status = "Completed";
-          }
-        }
-        return;
+        newHistory.addAll(initialPending);
       }
-
-      // No cycle bills & No Connection Date
-      customer.history.clear();
-      customer.history.addAll(balanceBills);
-
-      double netSum = 0.0;
-      for (var b in balanceBills) {
-        netSum += double.tryParse(b['amount'].toString()) ?? 0.0;
-      }
-
-      double finalBal = -netSum;
-      if (finalBal.abs() < 0.01) finalBal = 0.0; // Fix -0
-      customer.balance = finalBal.toStringAsFixed(0);
-
-      if (customer.status != 'Hold') {
-        if (finalBal > 0) {
-          customer.status = "Pending";
-        } else {
-          customer.status = "Completed";
-        }
-      }
-      return;
     }
 
     // 2. Sort Cycle Bills
@@ -425,7 +367,6 @@ class BillingLogic {
       return dA.compareTo(dB);
     });
 
-    List<Map<String, dynamic>> newHistory = [];
     DateTime normalizedSystemDate = DateTime(
       systemDate.year,
       systemDate.month,
@@ -619,8 +560,19 @@ class BillingLogic {
         );
         bool isFuture = justNextDue.isAfter(normalizedSystemDate);
 
-        if (isFuture)
-          break; // CHANGE: Stop strictly at current date (No Upcoming Bills)
+        if (isFuture) {
+          if (newHistory.isEmpty || newHistory.last['isDue'] != false) {
+            newHistory.add({
+              'date': nextDueStr,
+              'amount': customer.rent,
+              'plan': 'Standard',
+              'status': 'Pending',
+              'particulars': 'Upcoming Bill',
+              'isDue': false,
+            });
+          }
+          break; // Stop strictly at current date (No MORE Upcoming Bills)
+        }
 
         newHistory.add({
           'date': nextDueStr,
@@ -655,50 +607,110 @@ class BillingLogic {
     customer.history.clear();
     customer.history.addAll(newHistory);
 
-    // 7. Calculate Balance
-    // 7. Calculate Balance
-    double pendingSum = 0.0;
-    for (var item in customer.history) {
-      if (item['status'] == 'Pending' && item['isDue'] == true) {
-        pendingSum += double.tryParse(item['amount'].toString()) ?? 0.0;
+    // ==========================================
+    // --- NEW CLEAN DART BILLING ENGINE ---
+    // ==========================================
+    double oldBalance = 0.0;
+    double paid = 0.0;
+    // Extract numbers only for rent
+    double rentAmount =
+        double.tryParse(customer.rent.replaceAll(RegExp(r'[^0-9.]'), '')) ??
+        0.0;
+
+    // Sort chronological: oldest to newest (ascending)
+    List<Map<String, dynamic>> cronHistory = List.from(customer.history);
+
+    print("DEBUG BILLING - Checking Input History");
+    print("Rent: $rentAmount");
+
+    cronHistory.sort((a, b) {
+      DateTime dA = _parseDateLocal(a['date']?.toString() ?? '');
+      DateTime dB = _parseDateLocal(b['date']?.toString() ?? '');
+      return dA.compareTo(dB); // Ascending order: Oldest -> Newest
+    });
+
+    for (var item in cronHistory) {
+      String rawAmount = item['amount']?.toString() ?? '0';
+      // Bulletproof extraction: Keep minus, digits, and dot
+      String cleanAmount = rawAmount.replaceAll(RegExp(r'[^\d.-]'), '');
+      if (cleanAmount.isEmpty || cleanAmount == "-" || cleanAmount == ".") {
+        cleanAmount = "0";
+      }
+      double amount = double.tryParse(cleanAmount) ?? 0.0;
+
+      String particulars = item['particulars']?.toString() ?? '';
+      String status = item['status']?.toString().toLowerCase() ?? '';
+      String plan = item['plan']?.toString() ?? '';
+
+      bool isOldRent = status.contains('old rent due');
+
+      // Manual charges: Negative amounts OR explicitly "old rent due" OR manual additions
+      bool isManualCharge =
+          amount < 0 || isOldRent || particulars.contains('Old Balance Added');
+
+      // Automated Bill: Denotes cycle boundary
+      bool isAutomatedBill =
+          amount > 0 &&
+          particulars.contains('Automated Bill') &&
+          plan != 'Balance';
+
+      // Payment: Positive amount, not automated bill, not old rent, not old balance
+      bool isPayment =
+          amount > 0 &&
+          !isAutomatedBill &&
+          !isOldRent &&
+          !particulars.contains('Old Balance Added') &&
+          !particulars.contains('Upcoming Bill');
+
+      if (isManualCharge) {
+        // Increases Debt
+        oldBalance += amount.abs();
+      } else if (isPayment) {
+        // Payments recorded in history increase Paid amount in current cycle
+        paid += amount;
+      } else if (isAutomatedBill) {
+        // Cycle Boundary (Recharge Day Passes)
+        // Calculate what was left unpaid from the previous cycle.
+        // Outstanding = Old Balance + Rent - Paid
+        double outstanding = oldBalance + rentAmount - paid;
+
+        if (outstanding < 0) {
+          oldBalance = 0;
+          paid = outstanding.abs();
+        } else {
+          oldBalance = outstanding;
+          paid = 0;
+        }
       }
     }
 
-    double balancePaidSum = 0.0; // Debits(Neg) and Credits(Pos)
-    double oldRentDebt = 0.0;
-
-    for (var b in balanceBills) {
-      // Exclude "Old Rent Due" from standard balance sum to avoid double counting or sign issues
-      // We will sum them explicitly as Debt.
-      if (b['status'].toString().contains("Old Rent Due")) {
-        double val = double.tryParse(b['amount'].toString()) ?? 0.0;
-        oldRentDebt += val.abs();
-      } else {
-        balancePaidSum += double.tryParse(b['amount'].toString()) ?? 0.0;
-      }
+    // After scanning all history, we compute the CURRENT cycle's total
+    double finalTotal = oldBalance + rentAmount - paid;
+    if (finalTotal < 0) {
+      // Optional: finalTotal = 0; depending if you want negative totals to show credit
+      // Since the prompt asks to "show 0 if old balance < 0", but total can be 0 when paid in full:
+      // If finalTotal is negative, it just means they overpaid for the current cycle.
+      // We cap the total at 0 for display, but keep the `paid` value for the UI.
+      finalTotal = 0;
     }
 
-    // Also scan history/cycleBills for stray Old Rent Dues (if any)
-    // Note: balanceBills are already scanned above. cycleBills + newHistory = customer.history - balanceBills.
-    // So we just iterate items NOT in balanceBills?
-    // Actually, balanceBills are distinct.
+    print("DEBUG BILLING - Final Values Check:");
+    print("Old Balance: $oldBalance");
+    print("Rent Amount: $rentAmount");
+    print("Paid: $paid");
+    print("Total: $finalTotal");
 
-    for (var item in customer.history) {
-      // Check if this item is 'Old Rent Due' but was NOT in balanceBills (e.g. plan != Balance)
-      // If it was in balanceBills, we handled it above.
-      bool inBalance = item['plan'] == 'Balance';
-      if (!inBalance && item['status'].toString().contains("Old Rent Due")) {
-        double val = double.tryParse(item['amount'].toString()) ?? 0.0;
-        oldRentDebt += val.abs();
-      }
-    }
+    // Assign exactly to CustomerModel
+    customer.balance = oldBalance.toStringAsFixed(0);
+    customer.extraDetails['paidAmount'] = paid.toStringAsFixed(0);
+    customer.extraDetails['totalAmount'] = finalTotal.toStringAsFixed(0);
 
-    double finalBalance = pendingSum - balancePaidSum + oldRentDebt;
-    customer.balance = finalBalance.toStringAsFixed(0);
+    // Nullify legacy advanceAmount so UI stops confusing it
+    customer.extraDetails['advanceAmount'] = "0";
 
     // Preserve 'Hold' status if set manually
     if (customer.status != 'Hold') {
-      if (finalBalance > 0) {
+      if (finalTotal > 0) {
         customer.status = "Pending";
       } else {
         customer.status = "Completed";
